@@ -250,3 +250,57 @@ test('speech worker authorization is room-scoped and rejects a revoked guest', a
   assert.equal(leave.status, 200);
   assert.equal((await authorize(host.room, speechTokenSecret)).status, 403);
 });
+
+test('Azure utterance endpoint authenticates room membership and reserves quota before calling the provider', async t => {
+  const calls = [];
+  let outcome = 'ok';
+  let releases = 0;
+  const { post } = await startApp(t, {
+    azureSpeech: {
+      async recognize(pcm, from, to) {
+        calls.push([pcm.length, from, to]);
+        return from === 'en'
+          ? { source: 'en', text: 'Hello.', translation: 'Hola.' }
+          : { source: 'es', text: 'Hola.', translation: 'Hello.' };
+      },
+      async synthesize() { return { pcm: Buffer.alloc(10000) }; },
+    },
+    speechBudget: {
+      async run(_id, seconds) {
+        if (seconds) {
+          assert.equal(seconds, 2);
+          return outcome;
+        }
+        releases++;
+        return 'ok';
+      },
+    },
+  });
+  const { room, session } = await createRoom(post);
+  const audio = Buffer.alloc(3200).toString('base64');
+  const input = { room, session, audio, from: 'en', to: 'es', voice: 'es-ES-ElviraNeural' };
+  assert.equal((await post('/api/azure', input, 'https://foreign.invalid')).status, 403);
+  assert.equal((await post('/api/azure', { ...input, session: randomBytes(32).toString('base64url') })).status, 403);
+  assert.equal((await post('/api/azure', { ...input, voice: 'en-US-GuyNeural' })).status, 400);
+  assert.equal((await post('/api/azure', { ...input, audio: 'a'.repeat(222000) })).status, 413);
+  outcome = 'busy';
+  assert.equal((await post('/api/azure', input)).status, 429);
+  outcome = 'quota';
+  assert.equal((await post('/api/azure', input)).status, 429);
+  assert.equal(calls.length, 0);
+
+  outcome = 'ok';
+  for (const utterance of [input, { ...input, from: 'auto', to: 'en', voice: 'en-US-GuyNeural' }]) {
+    const response = await post('/api/azure', utterance);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /ndjson/);
+    const events = (await response.text()).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(events.map(event => event.type), ['recognized', 'translated', 'audio', 'audio']);
+    assert.equal(events[1].translation, utterance.to === 'en' ? 'Hello.' : 'Hola.');
+    assert.equal(Buffer.from(events[2].pcm, 'base64').length, 8192);
+  }
+  assert.equal(releases, 2);
+  assert.equal((await post('/api/rooms', { action: 'end', room, session })).status, 200);
+  assert.equal((await post('/api/azure', input)).status, 410);
+  assert.equal(calls.length, 2);
+});

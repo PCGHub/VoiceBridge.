@@ -1,3 +1,5 @@
+import { azureVoices, createAzureSpeech, maxPcm } from './azure-speech.mjs'
+import { createSpeechBudget, reserveSpeech } from './speech-budget.mjs'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -20,6 +22,7 @@ const staticFiles = new Map([
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/pcm.js', ['pcm.js', 'text/javascript; charset=utf-8']],
   ['/pcm-worklet.js', ['pcm-worklet.js', 'text/javascript; charset=utf-8']],
+  ['/azure-client.js', ['azure-client.js', 'text/javascript; charset=utf-8']],
   ['/speech-client.js', ['speech-client.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/voices/en-heart.wav', ['voices/en-heart.wav', 'audio/wav']],
@@ -63,8 +66,8 @@ function respondToError(response, error) {
   sendJson(response, 500, { error: 'Could not handle request.' })
 }
 
-function parseJson(text) {
-  if (Buffer.byteLength(text) > maxBodyBytes) throw new HttpError(413, 'Request is too large.')
+function parseJson(text, limit = maxBodyBytes) {
+  if (Buffer.byteLength(text) > limit) throw new HttpError(413, 'Request is too large.')
   try {
     return JSON.parse(text)
   } catch {
@@ -72,19 +75,19 @@ function parseJson(text) {
   }
 }
 
-function readJson(request) {
+function readJson(request, limit = maxBodyBytes) {
   if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') {
     throw new HttpError(415, 'Use application/json.')
   }
-  if (Number(request.headers['content-length']) > maxBodyBytes) {
+  if (Number(request.headers['content-length']) > limit) {
     throw new HttpError(413, 'Request is too large.')
   }
   // Vercel may parse the body before invoking the function.
   if (request.body !== undefined) {
     if (typeof request.body === 'string' || Buffer.isBuffer(request.body)) {
-      return parseJson(request.body.toString())
+      return parseJson(request.body.toString(), limit)
     }
-    if (Buffer.byteLength(JSON.stringify(request.body)) > maxBodyBytes) {
+    if (Buffer.byteLength(JSON.stringify(request.body)) > limit) {
       throw new HttpError(413, 'Request is too large.')
     }
     return request.body
@@ -95,16 +98,16 @@ function readJson(request) {
     request.on('error', reject)
     request.on('data', (chunk) => {
       size += chunk.length
-      if (size > maxBodyBytes) {
+      if (size > limit) {
         reject(new HttpError(413, 'Request is too large.'))
         return
       }
       chunks.push(chunk)
     })
     request.on('end', () => {
-      if (size > maxBodyBytes) return
+      if (size > limit) return
       try {
-        resolve(parseJson(Buffer.concat(chunks).toString('utf8')))
+        resolve(parseJson(Buffer.concat(chunks).toString('utf8'), limit))
       } catch (error) {
         reject(error)
       }
@@ -255,6 +258,8 @@ function createApi({
   liveKitApiSecret = process.env.LIVEKIT_API_SECRET,
   roomService,
   roomStore,
+  azureSpeech = createAzureSpeech(),
+  speechBudget,
   speechWsUrl = process.env.SPEECH_WS_URL,
   speechTokenSecret = process.env.SPEECH_TOKEN_SECRET,
   strictAdmission = process.env.LIVEKIT_STRICT_ADMISSION === '1',
@@ -279,6 +284,8 @@ function createApi({
   const ownsStore = roomStore === undefined && configured
   const store = ownsStore ? createRoomStore() : roomStore
   const liveKitReady = Boolean(configured && store)
+  const budget = azureSpeech && liveKitReady ? (speechBudget ?? createSpeechBudget()) : null
+  const azureReady = Boolean(budget)
   if (liveKitReady && !roomService) {
     roomService = new RoomServiceClient(
       roomUrl.replace(/^ws/, 'http'), liveKitApiKey, liveKitApiSecret, { requestTimeout: 8 },
@@ -379,7 +386,7 @@ function createApi({
   const config = (request, response) => {
     for (const [name, value] of Object.entries(responseHeaders)) response.setHeader(name, value)
     if (!['GET', 'HEAD'].includes(request.method)) return sendJson(response, 405, { error: 'Use GET.' })
-    sendJson(response, 200, { languages, liveKitReady, speechReady, strictAdmission })
+    sendJson(response, 200, { languages, liveKitReady, speechReady: speechReady || azureReady, strictAdmission, ...(azureReady && { voices: azureVoices }) })
   }
 
   function sessionInput(input) {
@@ -482,11 +489,79 @@ function createApi({
       failFor(authorized.code)
       sendJson(response, 200, {
         url: roomUrl, token: jwt,
-        ...(speechReady && { speech: { url: speechUrl, token: speechToken(speechTokenSecret, session.room, member.id) } }),
+        ...(azureReady ? { speech: { transport: 'azure', speaker: member.id } } : speechReady && { speech: { url: speechUrl, token: speechToken(speechTokenSecret, session.room, member.id) } }),
       })
     } catch (error) {
       if (error instanceof HttpError) throw error
       throw new HttpError(503, 'The call service is temporarily unavailable.')
+    }
+  })
+
+  const azure = post(async (request, response) => {
+    if (!azureReady) throw new HttpError(503, 'Azure speech is not configured.')
+    const input = await readJson(request, 220_000)
+    const session = sessionInput(input)
+    const { from, to, voice, audio } = input
+    if (!(from === 'auto' || languageCodes.has(from)) || !languageCodes.has(to)
+      || (voice !== undefined && !azureVoices.some(item => item.id === voice && item.language === to))
+      || typeof audio !== 'string' || audio.length > Math.ceil(maxPcm / 3) * 4
+      || !/^[A-Za-z0-9+/]+={0,2}$/.test(audio) || audio.length % 4 !== 0) {
+      throw new HttpError(400, 'Provide bounded PCM and supported speech settings.')
+    }
+    const pcm = Buffer.from(audio, 'base64')
+    if (pcm.length < 3200 || pcm.length > maxPcm || pcm.length % 2 !== 0) {
+      throw new HttpError(400, 'Invalid PCM length.')
+    }
+
+    const authorized = await run('token', { ...session, rate: rate(request, 'token') })
+    failFor(authorized.code)
+    let lease
+    try { lease = await reserveSpeech(budget, pcm.length) } catch {
+      throw new HttpError(503, 'Speech quota verification is unavailable.')
+    }
+    if (lease.outcome === 'busy') throw new HttpError(429, 'Translation is busy. Take turns speaking.')
+    if (lease.outcome !== 'ok') throw new HttpError(429, 'The translation allowance is exhausted. Original voice is available.')
+
+    const send = (data) => {
+      if (!response.destroyed) response.write(JSON.stringify(data) + '\n')
+    }
+    try {
+      if (response.destroyed) return
+      response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' })
+      const result = await azureSpeech.recognize(pcm, from, to, (text) => {
+        send({ type: 'partial', text, from: from === 'auto' ? undefined : from, to })
+      })
+      failFor((await run('token', session)).code)
+      if (response.destroyed) return
+      if (result?.error) send({ type: 'error', code: result.error })
+      if (!result?.text || !result.source) return response.end()
+      send({ type: 'recognized', text: result.text, from: result.source, to })
+      if (!result.translation && result.source !== to) {
+        send({ type: 'error', code: 'unavailable' })
+        return response.end()
+      }
+      const translation = result.source === to ? result.text : result.translation
+      send({ type: 'translated', text: result.text, from: result.source, to, translation })
+      if (!response.destroyed && result.source !== to) {
+        const audioResult = await azureSpeech.synthesize(translation, to, voice)
+        failFor((await run('token', session)).code)
+        if (audioResult.pcm) {
+          for (let i = 0; i < audioResult.pcm.length && !response.destroyed; i += 8192) {
+            send({ type: 'audio', pcm: audioResult.pcm.subarray(i, i + 8192).toString('base64') })
+          }
+        } else send({ type: 'error', code: audioResult.error })
+      }
+      response.end()
+    } catch (error) {
+      if (response.destroyed) return
+      if (!response.headersSent) {
+        if (error instanceof HttpError) throw error
+        throw new HttpError(503, 'Azure speech is temporarily unavailable.')
+      }
+      send({ type: 'error', code: 'unavailable' })
+      response.end()
+    } finally {
+      try { await lease.release() } catch { /* the durable lease expires safely */ }
     }
   })
 
@@ -562,7 +637,7 @@ function createApi({
     }
   })
   return {
-    config, rooms, token, translate, speech, maintenance, sweep,
+    config, rooms, token, translate, speech, azure, maintenance, sweep,
     close: () => { if (ownsStore) store?.close?.() },
   }
 }
@@ -578,6 +653,7 @@ export function createVoiceBridge(options) {
     ['/api/token', handlers.token],
     ['/api/translate', handlers.translate],
     ['/api/speech', handlers.speech],
+    ['/api/azure', handlers.azure],
     ['/api/maintenance', handlers.maintenance],
   ])
   const server = http.createServer({

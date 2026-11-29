@@ -1,3 +1,4 @@
+import { AzureClient } from "./azure-client.js";
 import { SpeechClient } from "./speech-client.js";
 
 const ui = Object.fromEntries(
@@ -343,6 +344,7 @@ function attachRoomEvents(call) {
   });
   room.on(RoomEvent.ParticipantDisconnected, () => {
     if (activeCall !== call) return;
+    call.speech?.cancelInput?.();
     call.guestLanguage = null;
     updateCallStatus(call);
     updateSpeech();
@@ -360,7 +362,11 @@ function attachRoomEvents(call) {
   room.on(RoomEvent.TrackUnsubscribed, (track) => {
     if (activeCall === call && track.kind === Track.Kind.Audio) track.detach(ui["remote-audio"]);
   });
-  room.on(RoomEvent.DataReceived, (...args) => receiveLanguage(call, args[0], args[1], args[3]));
+  room.on(RoomEvent.DataReceived, (bytes, participant, _kind, receivedTopic) => {
+    if (activeCall !== call || !participant) return;
+    receiveLanguage(call, bytes, participant, receivedTopic);
+    call.speech?.receivePeer?.(bytes, participant.identity, receivedTopic);
+  });
   room.on(RoomEvent.ConnectionQualityChanged, (quality, participant) => {
     if (activeCall !== call || participant !== room.localParticipant) return;
     const labels = { excellent: "Excellent", good: "Good", poor: "Poor", lost: "Lost", unknown: "Checking" };
@@ -368,6 +374,7 @@ function attachRoomEvents(call) {
   });
   room.on(RoomEvent.Reconnecting, () => {
     if (activeCall !== call) return;
+    call.speech?.cancelInput?.();
     setStatus("Reconnecting", "pending");
     ui["connection-quality"].textContent = "Reconnecting";
   });
@@ -438,11 +445,25 @@ async function setupSpeech(call, credentials) {
     ui["device-status"].textContent = "The selected speaker could not be opened.";
   }
   if (activeCall !== call) return;
-  call.speech = new SpeechClient(call.context, output, {
+  const events = {
     onEvent: (event) => speechEvent(call, event),
     onState: (state) => speechState(call, state),
     onReconnect: () => void reconnectSpeech(call),
-  });
+  };
+  call.speech = credentials.transport === "azure"
+    ? new AzureClient(call.context, output, events, {
+      member: { ...membershipData(call), speaker: credentials.speaker },
+      hasPeer: () => activeCall === call && call.connected && call.room.state === "connected"
+        && call.room.remoteParticipants.size > 0,
+      publish: (data, topic) => call.room.localParticipant.publishData(data, { reliable: true, topic }),
+      onUnavailable: (message) => {
+        if (activeCall !== call) return;
+        ui["audio-mode"].value = "original";
+        applyAudioMode();
+        showNotice(message, "speech");
+      },
+    })
+    : new SpeechClient(call.context, output, events);
   applyAudioMode();
   try {
     await call.speech.capture(call.mic.mediaStreamTrack);
@@ -729,7 +750,9 @@ async function performVoiceTest() {
   audio.onended = () => finish("Voice test complete.");
   audio.onerror = unavailable;
   try {
-    audio.src = `/voices/${encodeURIComponent(voice.id)}.wav`;
+    const sample = defaultVoices.find(item => item.id === voice.id)
+      || defaultVoices.find(item => item.language === voice.language);
+    audio.src = `/voices/${encodeURIComponent(sample.id)}.wav`;
     await applySpeaker(audio);
     await audio.play();
     if (button.disabled) status.textContent = `Playing ${voice.label}.`;
@@ -795,6 +818,7 @@ ui.mute.addEventListener("click", async () => {
       call.muted = false;
       call.speech?.setMuted(false);
     } else {
+      call.speech?.setMuted(true);
       await call.mic.mute();
       if (activeCall !== call) return;
       call.muted = true;
@@ -803,7 +827,10 @@ ui.mute.addEventListener("click", async () => {
     ui.mute.textContent = call.muted ? "Unmute mic" : "Mute mic";
     ui.mute.setAttribute("aria-pressed", String(call.muted));
   } catch {
-    if (activeCall === call) showNotice("The microphone state could not be changed.", "audio");
+    if (activeCall === call) {
+      call.speech?.setMuted(call.muted);
+      showNotice("The microphone state could not be changed.", "audio");
+    }
   } finally {
     if (activeCall === call) ui.mute.disabled = false;
   }
@@ -911,7 +938,12 @@ try {
   }
   config = data;
   languages = new Map(data.languages.map((language) => [language.code, language]));
-  if (Array.isArray(data.voices)) voices = data.voices;
+  if (Array.isArray(data.voices)) {
+    voices = data.voices;
+    ui["save-glossary"].disabled = true;
+    ui.glossary.disabled = true;
+    ui["glossary-status"].textContent = "Glossary terms are available with the local speech worker.";
+  }
   const options = data.languages.map(({ code, label }) => ({ value: code, label }));
   selectOptions(ui["source-language"], options, pendingInvite ? "es" : "en");
   selectOptions(ui["target-language"], options, alternateLanguage(ui["source-language"].value));

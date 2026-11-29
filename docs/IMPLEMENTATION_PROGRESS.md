@@ -6,3 +6,12 @@
 - The owner verified two-device original audio and room controls. The current browser client expects a separately configured WebSocket worker.
 - The checkout is current with the remote. The public configuration probe returned a proxy CONNECT 403. Azure and Vercel credentials are absent from the task shell. Production variable values were not read.
 - Added the three recovery documents in this checkpoint. Next, implement a bounded, room-authorized Azure adapter without replacing the existing room or original-voice paths.
+
+## Azure adapter and quota guard
+
+- Baseline recovery checkpoint: `99b7424`.
+- Added `azure-speech.mjs`, `speech-budget.mjs`, `api/azure.js`, `public/azure-client.js`, the Azure quota migration, and two test cases. Updated `server.mjs`, `public/app.js`, and npm manifests.
+- The browser sends short voiced PCM segments to a room-authorized serverless endpoint. Azure credentials stay on the server. LiveKit relays captions and synthesis PCM in bounded packets. The previous worker is still supported when Azure is unconfigured.
+- Eleven Node tests and the production build passed. Both migrations applied in local PostgreSQL. Anonymous quota RPC execution was denied; the service role successfully reserved and released a lease.
+- Outstanding: real Azure inference, preview and production checks, account SKU/quota confirmation, and physical browser validation. No credentials or hosted permissions are present in the task shell.
+- Next: run the two-browser transport regression, then apply only the new migration to the dedicated V2 Supabase project and verify a protected rollout on a public preview using the existing Azure settings.

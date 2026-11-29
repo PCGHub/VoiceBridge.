@@ -1,3 +1,17 @@
 # Resume Azure Speech integration
 
 Use `feature/voicebridge-v2` in PCGHub/VoiceBridge. Baseline is `988fad2`. Read IMPLEMENTATION_PROGRESS.md and TEST_RESULTS.md before changing code. Keep V1 and other projects untouched. The dedicated V2 production domain is https://pcgh-voicebridge-v2.vercel.app. Verify preview before production and keep the previous deployment for rollback. Never put credentials in source, logs or these notes.
+
+## Current approach
+
+`/api/azure` is a Vercel request/response endpoint, not a WebSocket server. It checks the existing room session and Origin, reserves a shared lease in Supabase, calls Azure Speech SDK recognition/translation and synthesis, and emits NDJSON. The browser captures voiced PCM segments and relays captions and audio to the admitted LiveKit peer. SDK credentials never enter a browser response. Read the files in IMPLEMENTATION_PROGRESS.md.
+
+1. Run `npm ci --ignore-scripts && npm test && npm run build`.
+2. Use the dedicated existing V2 environments. Verify presence of Azure Speech and existing room variables in Vercel without displaying values. Confirm the existing Azure resource is F0 and check its current quota. A regional endpoint is derived from `AZURE_SPEECH_REGION`; `AZURE_SPEECH_ENDPOINT` is not used by this adapter.
+3. Apply `supabase/migrations/202611290002_azure_speech_budget.sql` to V2 Supabase. Confirm the new RPC is service-role only.
+4. Create a separate V2 preview for the branch. Configure its origin without changing production settings. Through two independent sessions, feed actual English and Spanish into the microphone, verify partial and final captions and audible translated speech, and measure from end of utterance to captions and audio. Test mute, connection interruption, joined/ended-room authorization and original-audio fallback. Use an incognito session without Vercel login.
+5. Promote only after those checks pass. Record the current deployment identifier before promotion and verify the permanent V2 domain afterwards. If blocked, preserve the working call deployment and record the failure here.
+
+## Known edge cases
+
+The app-level ceiling reserves 400 synthesis characters per admitted phrase as a conservative upper bound. The shared lease permits one Azure request pipeline at a time. The deployment must use a dedicated F0 resource to make app accounting meaningful. Verify provider limits through Azure because the official documentation endpoint returned 403 in the task network. The existing invitation supports a single active guest but can admit a replacement after that guest leaves. Global single-redemption invitation semantics remain outstanding. The Azure dashboard voice test plays the existing local language sample, and the glossary remains limited to the local worker.
