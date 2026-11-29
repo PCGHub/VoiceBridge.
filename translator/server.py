@@ -7,12 +7,13 @@ import signal
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import BoundedSemaphore
+import logging
 
 # Map trusted language codes to installed Apertium mode names.
 MODES = {("en", "es"): "eng-spa", ("es", "en"): "spa-eng"}
 MAX_BODY_BYTES = 8192
 MAX_TEXT_LENGTH = 1000
-ENGINE_TIMEOUT = 4
+ENGINE_TIMEOUT = 8
 api_key = os.environ.get("TRANSLATION_API_KEY", "")
 translation_slots = BoundedSemaphore(4)
 
@@ -37,7 +38,7 @@ def translate(text, mode):
                 pass
             process.communicate()
             raise
-        if process.returncode != 0 or stderr or not stdout.strip():
+        if process.returncode != 0 or not stdout.strip():
             raise RuntimeError("Apertium could not translate the utterance")
         return stdout.strip()
 
@@ -105,8 +106,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = translate(text, mode)
         except subprocess.TimeoutExpired:
+            logging.warning("Translation engine timeout")
             self.respond(504, {"error": "Translation timed out"})
         except (OSError, RuntimeError):
+            logging.warning("Translation engine failure")
             self.respond(503, {"error": "Translation unavailable"})
         else:
             self.respond(200, {"translation": result})
