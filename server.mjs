@@ -271,20 +271,31 @@ function createApi({
     try {
       const headers = { 'Content-Type': 'application/json' }
       if (translationApiKey) headers.Authorization = `Bearer ${translationApiKey}`
-      const result = await fetch(translateEndpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(input),
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      })
-      if (!result.ok) {
-        await result.body?.cancel()
-        throw new Error('Translation service returned an error.')
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const result = await fetch(translateEndpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(input),
+            redirect: 'error',
+            signal: AbortSignal.timeout(12_000),
+          })
+          if (!result.ok) {
+            await result.body?.cancel()
+            console.warn('Translator HTTP status', result.status)
+            if (result.status < 500 && result.status !== 429) {
+              throw new HttpError(503, 'Translation service rejected the request.')
+            }
+            throw new Error('Translator temporarily unavailable')
+          }
+          const { translation } = await result.json()
+          if (!isText(translation, 2000)) throw new Error('Invalid translation output.')
+          return sendJson(response, 200, { translation })
+        } catch (error) {
+          if (error instanceof HttpError || attempt === 1) throw error
+          await new Promise(resolve => setTimeout(resolve, 350))
+        }
       }
-      const { translation } = await result.json()
-      if (!isText(translation, 2000)) throw new Error('Invalid translation output.')
-      sendJson(response, 200, { translation })
     } catch {
       throw new HttpError(503, 'Translation is temporarily unavailable.')
     } finally {
