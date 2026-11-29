@@ -23,3 +23,8 @@
 - Local PostgreSQL verified a consumed invitation returns `gone` for new check and join calls, old-client compatibility remains, and the baseline RPC cannot be called directly by service_role.
 - The application, Vercel API, and Azure quota migration are ready for preview verification. The hosted Azure resource, Vercel deployment and Supabase project could not be reached from this task shell. No remote migrations, preview promotion, or production changes were performed.
 - Next: follow RESUME_TASK.md. Apply both V2 migrations, use the existing Azure and Vercel credentials securely, and run a real two-device preview before promotion.
+
+## V2.1 baseline
+- Starting at `4453deb`. Owner verified host English → guest Spanish in around 2–3 seconds; guest audio, captions and translated speech failed, with repeated guest reconnection.
+- Read prior progress, recovery and test documents. Owner confirms both migrations and preview environment setup are already complete. Preview probe returned proxy CONNECT 403, so browser telemetry and hosted logs are unavailable here.
+- Next: isolate call transport symptoms from speech processing, preserve the Azure quota guard, add diagnostics, then exercise both speaker roles independently.
