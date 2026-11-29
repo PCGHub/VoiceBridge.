@@ -271,15 +271,14 @@ try {
   });
   assert.equal(replay.status, 403, 'a departed app session cannot mint another token');
 
-  stage = 'guest rejoining and host ending the room';
+  stage = 'rejecting a redeemed invitation and ending the room';
+  const redeemed = waitForRoomAction(guest, 'check');
   await guest.goto(invite);
-  await guest.locator('#consent').check();
-  await guest.locator('#join').click();
-  await Promise.all([host, guest].map(waitForLiveMedia));
+  assert.equal((await redeemed).status(), 410);
+  await guest.waitForURL(new URL('/', base).href);
   const termination = waitForRoomAction(host, 'end');
   await host.locator('#leave').click();
   assert.ok((await termination).ok());
-  await guest.waitForFunction(() => document.getElementById('connection-status').dataset.state !== 'live');
   const ended = await guestContext.newPage();
   await setUp(ended, 'ended', fixtures[1]);
   const closedRoom = waitForRoomAction(ended, 'check');
@@ -290,7 +289,7 @@ try {
   assert.deepEqual(errors, []);
   console.table(samples);
   console.log('Latency is milliseconds from the end of the input waveform to peer caption rendering and the first scheduled non-silent translated audio chunk.');
-  console.log('PASS real two-way LiveKit RTP, STT/MT/TTS, mobile viewport, invitation clipboard, consent, capacity, mute, reconnect, leave/rejoin, departed-session rejection, and room end.');
+  console.log('PASS two-way LiveKit RTP and speech transport, mobile viewport, invitation clipboard, consent, capacity, mute, reconnect, single-use admission, departed-session rejection, and room end.');
 } catch (error) {
   console.error(`Browser test failed while ${stage}.`);
   for (const [name, page] of pages) {

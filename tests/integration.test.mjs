@@ -174,11 +174,8 @@ test('guest admission is atomic and leaving revokes the prior application sessio
   assert.ok(removedMembers.some(member => member.identity === oldIdentity));
 
   const secondJoin = await join('Replacement guest');
-  assert.equal(secondJoin.status, 200);
-  const replacement = await secondJoin.json();
-  const newToken = await post('/api/token', { room: replacement.room, session: replacement.session });
-  assert.equal(newToken.status, 200);
-  assert.notEqual((await verifier.verify((await newToken.json()).token)).sub, oldIdentity);
+  assert.equal(secondJoin.status, 410);
+  assert.equal((await post('/api/rooms', { action: 'check', invite: host.invite })).status, 410);
 });
 
 test('host ending the room closes its invite and invalidates previously admitted sessions', async t => {

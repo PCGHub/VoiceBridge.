@@ -447,7 +447,7 @@ function createApi({
       }
       const member = action === 'join' ? participantInput(input, 'guest') : null
       const result = await run(action, {
-        inviteHash: hashSecret(input.invite), rate: actionRate,
+        inviteHash: hashSecret(input.invite), rate: actionRate, singleUse: true,
         ...(member && { member: { id: member.id, hash: member.hash, name: member.name, language: member.language } }),
       })
       await cleanup(result.cleanup)

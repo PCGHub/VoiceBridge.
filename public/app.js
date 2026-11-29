@@ -171,13 +171,16 @@ function updateCallStatus(call) {
   if (activeCall !== call || !call.connected) return;
   const guest = call.room.remoteParticipants.values().next().value;
   const present = !!guest;
+  if (present) call.invitationUsed = true;
   ui["guest-name"].textContent = guest?.name || "Guest";
   ui["remote-person"].toggleAttribute("data-active", present);
   document.body.toggleAttribute("data-guest-present", present);
   setStatus(present ? "Connected" : "Waiting for guest", present ? "live" : "pending");
   ui["room-status"].textContent = present
     ? "Your call is live."
-    : call.membership.role === "host" ? "Share the invitation to bring in your guest." : "Waiting for the other participant to reconnect.";
+    : call.membership.role === "host"
+      ? (call.invitationUsed ? "Waiting for the guest to reconnect. Start a new call if they left." : "Share the invitation to bring in your guest.")
+      : "Waiting for the other participant to reconnect.";
   updateLanguages();
 }
 

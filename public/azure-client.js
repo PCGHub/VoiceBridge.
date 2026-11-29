@@ -155,7 +155,7 @@ export class AzureClient extends SpeechClient {
     } catch {
       if (!controller.signal.aborted) {
         this.onState("Retrying");
-        this.onEvent({ type: "error", message: "A phrase could not be translated. The next phrase will retry." });
+        this.onUnavailable("A phrase could not be translated. Original voice is active. The next phrase will retry.");
       }
     } finally {
       clearTimeout(timer);

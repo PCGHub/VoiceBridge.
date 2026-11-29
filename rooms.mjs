@@ -67,6 +67,7 @@ export function createSqliteRoomStore(path = '.voicebridge/rooms.sqlite', { now 
   const roomByInvite = sql('SELECT * FROM rooms WHERE invite_hash = ?')
   const memberByHash = sql('SELECT * FROM members WHERE room = ? AND hash = ?')
   const memberById = sql('SELECT * FROM members WHERE room = ? AND id = ?')
+  const historicalGuest = sql("SELECT id FROM members WHERE room = ? AND role = 'guest' LIMIT 1")
   const activeGuests = sql("SELECT count(*) AS count FROM members WHERE room = ? AND role = 'guest' AND left_at IS NULL")
   const expireGuests = sql("UPDATE members SET left_at = ? WHERE room = ? AND role = 'guest' AND left_at IS NULL AND lease_until <= ?")
   const openHost = sql("SELECT id FROM members WHERE room = ? AND role = 'host' AND left_at IS NULL AND lease_until > ?")
@@ -162,8 +163,10 @@ export function createSqliteRoomStore(path = '.voicebridge/rooms.sqlite', { now 
     expireGuests.run(time, room.id, time)
     if (input.inviteHash) {
       if (room.invite_expires <= time) return { code: 'gone', cleanup: cleanup(room) }
+      const active = activeGuests.get(room.id).count >= 1
+      if (input.singleUse && !active && historicalGuest.get(room.id)) return { code: 'gone', cleanup: cleanup(room) }
       if (action === 'check') return { code: 'ok', cleanup: cleanup(room) }
-      if (activeGuests.get(room.id).count >= 1) return { code: 'full', cleanup: cleanup(room) }
+      if (active) return { code: 'full', cleanup: cleanup(room) }
       const guest = input.member
       insertMember.run(guest.id, room.id, guest.hash, 'guest', guest.name, guest.language, time + leaseMs)
       return { code: 'ok', room: room.id, cleanup: cleanup(room) }

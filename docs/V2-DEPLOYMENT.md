@@ -1,5 +1,7 @@
 # VoiceBridge 2.0 deployment
 
+The Azure rollout uses the existing Vercel, LiveKit and Supabase services without a dedicated speech worker. For the Azure-specific configuration, migrations and acceptance checks, see [the rollout handoff](RESUME_TASK.md). The separate CPU speech deployment below remains available as an alternative.
+
 V2 is isolated on `feature/voicebridge-v2`. Use a separate Vercel project or branch deployment and keep its public origin, rooms database, and secrets separate from V1. The existing Render Apertium service can be reused as an authenticated fallback. V2 requires an always-on speech service and a Bergamot companion for neural translation. Both run on CPU without a per-request API fee.
 
 ## Local launch

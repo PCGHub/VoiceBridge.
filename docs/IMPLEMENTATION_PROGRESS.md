@@ -15,3 +15,11 @@
 - Eleven Node tests and the production build passed. Both migrations applied in local PostgreSQL. Anonymous quota RPC execution was denied; the service role successfully reserved and released a lease.
 - Outstanding: real Azure inference, preview and production checks, account SKU/quota confirmation, and physical browser validation. No credentials or hosted permissions are present in the task shell.
 - Next: run the two-browser transport regression, then apply only the new migration to the dedicated V2 Supabase project and verify a protected rollout on a public preview using the existing Azure settings.
+
+## Single-use guest admission and rollout handoff
+
+- Azure transport checkpoint: `3525406`.
+- Updated `rooms.mjs`, `server.mjs`, the dashboard, and the browser and HTTP regression tests. Added `202611290003_single_use_invite.sql`. The new client opts in to single-use links. Old deployments can still use the prior room behavior during rollback.
+- Local PostgreSQL verified a consumed invitation returns `gone` for new check and join calls, old-client compatibility remains, and the baseline RPC cannot be called directly by service_role.
+- The application, Vercel API, and Azure quota migration are ready for preview verification. The hosted Azure resource, Vercel deployment and Supabase project could not be reached from this task shell. No remote migrations, preview promotion, or production changes were performed.
+- Next: follow RESUME_TASK.md. Apply both V2 migrations, use the existing Azure and Vercel credentials securely, and run a real two-device preview before promotion.
