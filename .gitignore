@@ -7,3 +7,7 @@ test-results/
 
 .vercel/
 .vercel-output/
+
+.voicebridge/
+speech/.venv/
+speech/models/

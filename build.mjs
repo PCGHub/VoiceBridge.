@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
@@ -7,6 +7,7 @@ const sdkPath = require.resolve('livekit-client')
 const output = new URL('./.vercel-output/', import.meta.url)
 const moduleRoot = new URL('./node_modules/', import.meta.url)
 
+await rm(output, { recursive: true, force: true })
 await mkdir(output, { recursive: true })
 await cp(new URL('./public/', import.meta.url), output, { recursive: true })
 await copyFile(sdkPath, new URL('livekit-client.umd.min.js', output))

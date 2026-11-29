@@ -4,34 +4,36 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111214">
-  <title>VoiceBridge</title>
+  <title>PCGH VoiceBridge</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/livekit-client.umd.min.js" defer></script>
   <script src="/app.js" type="module"></script>
 </head>
 <body>
   <header class="site-header">
-    <div class="brand">
+    <a class="brand" href="/" aria-label="VoiceBridge dashboard">
       <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span>Voice<span class="brand-accent">Bridge</span></span>
-    </div>
+    </a>
     <span class="header-label">PCGH</span>
   </header>
 
   <main>
     <div class="page-heading">
       <div>
-        <h1>Conversation room</h1>
+        <h1 id="page-title">Speak in your own language.</h1>
+        <p id="page-description" class="page-description">Make a private voice call with live English and Spanish captions and translated audio.</p>
       </div>
       <p class="connection-status" id="connection-status" data-state="idle" aria-live="polite"><span class="status-dot" aria-hidden="true"></span><span id="connection-label">Ready to connect</span></p>
     </div>
+    <p class="call-notice" id="notice" role="status" hidden></p>
 
     <div class="workspace-grid">
       <div class="primary-column">
         <section class="call-panel" aria-labelledby="call-heading">
           <div class="panel-title call-title">
-            <h2 id="call-heading">Voice call</h2>
-            <p id="room-status">Start a private room and send the invite link.</p>
+            <h2 id="call-heading">New voice call</h2>
+            <p id="room-status">Start a two-person room, then share its invitation.</p>
           </div>
 
           <div class="call-stage">
@@ -45,7 +47,7 @@
             </div>
             <div class="person" id="remote-person">
               <div class="avatar avatar-guest" aria-hidden="true"><span>G</span></div>
-              <span class="person-name">Guest</span>
+              <span class="person-name" id="guest-name">Guest</span>
               <span class="person-meta" id="remote-language">Awaiting guest</span>
             </div>
           </div>
@@ -53,20 +55,24 @@
           <div class="privacy-controls" id="privacy-controls">
             <label class="consent-row" for="consent">
               <input type="checkbox" id="consent">
-              <span id="consent-description">Allow microphone audio to be shared with your guest. Speech recognition may send audio to your browser’s service, and transcripts are sent to the translation service.</span>
+              <span id="consent-description">Allow microphone audio to be sent to your guest and processed for translation. Your browser will ask for microphone access.</span>
             </label>
-            <p id="speech-support" class="settings-note">For the best speech recognition support, use desktop Chrome or Edge.</p>
           </div>
 
           <div class="call-actions">
-            <button class="button button-primary" id="join" type="button" aria-describedby="consent-description" disabled>Start call</button>
+            <button class="button button-primary" id="join" type="button" aria-describedby="consent-description" disabled>New call</button>
             <button class="button button-secondary" id="mute" type="button" aria-pressed="false" hidden>Mute mic</button>
             <button class="button button-leave" id="leave" type="button" hidden>End call</button>
+            <button class="button button-secondary" id="enable-audio" type="button" hidden>Enable audio</button>
           </div>
-          <p class="call-notice" id="notice" role="status" hidden></p>
+
+          <div class="call-details" id="call-details" hidden>
+            <span>Connection <strong id="connection-quality">Checking</strong></span>
+            <span>Translation <strong id="speech-status">Starting</strong></span>
+          </div>
         </section>
 
-        <section class="transcript-panel" aria-labelledby="captions-heading">
+        <section class="transcript-panel" id="captions-panel" aria-labelledby="captions-heading" hidden>
           <div class="panel-title transcript-title">
             <div>
               <h2 id="captions-heading">Live captions</h2>
@@ -76,56 +82,106 @@
           </div>
           <div class="transcript" id="transcript">
             <p class="empty-captions" id="empty-captions">Captions will appear here as you speak.</p>
-            <ol class="caption-list" id="caption-list" aria-live="polite" aria-relevant="additions"></ol>
+            <ol class="caption-list" id="caption-list" aria-live="polite" aria-relevant="additions text"></ol>
           </div>
         </section>
       </div>
 
-      <aside class="sidebar" aria-label="Conversation settings">
-        <section class="settings-panel" aria-labelledby="translation-heading">
-          <div class="panel-title settings-title">
-            <div class="section-icon" aria-hidden="true">A<span>↔</span></div>
-            <h2 id="translation-heading">Translation</h2>
-          </div>
-          <div class="settings-body">
-            <div class="field">
-              <label for="source-language">I speak</label>
-              <select id="source-language" disabled></select>
-            </div>
-            <div class="field">
-              <label for="target-language">Guest language</label>
-              <select id="target-language" disabled></select>
-            </div>
-            <div class="audio-options">
-              <label class="toggle-row" for="translated-audio">
-                <span>Translated voice<small>Read incoming translations aloud</small></span>
-                <input type="checkbox" id="translated-audio" role="switch" checked>
-              </label>
-              <label class="toggle-row" for="original-audio">
-                <span>Original audio<small>Hear your guest’s microphone</small></span>
-                <input type="checkbox" id="original-audio" role="switch" checked>
-              </label>
-            </div>
-            <p class="settings-note">Translated voice uses a standard system voice. Personal voice cloning is unavailable.</p>
-          </div>
-        </section>
-
-        <section class="settings-panel" aria-labelledby="invite-heading">
+      <aside class="sidebar" aria-label="Call settings">
+        <section class="settings-panel invite-panel" id="invite-panel" aria-labelledby="invite-heading" hidden>
           <div class="panel-title settings-title">
             <div class="section-icon" aria-hidden="true">↗</div>
             <h2 id="invite-heading">Invitation</h2>
           </div>
           <div class="settings-body invite-body">
-            <p id="invite-description">Start a call to get a link for one other person.</p>
+            <p id="invite-description">Share this private link with one person.</p>
             <label class="visually-hidden" for="invite-link">Call invitation link</label>
-            <input id="invite-link" type="text" readonly hidden>
-            <button class="button button-secondary copy-button" id="copy-link" type="button" disabled>Copy invite link</button>
+            <input id="invite-link" type="text" readonly>
+            <button class="button button-secondary copy-button" id="copy-link" type="button">Copy invite link</button>
             <p id="copy-status" class="copy-status" role="status" hidden></p>
+          </div>
+        </section>
+
+        <section class="settings-panel translation-panel" aria-labelledby="translation-heading">
+          <div class="panel-title settings-title">
+            <div class="section-icon" aria-hidden="true">A<span>↔</span></div>
+            <h2 id="translation-heading">Language and playback</h2>
+          </div>
+          <div class="settings-body">
+            <div class="field-pair">
+              <div class="field">
+                <label for="source-language">My language</label>
+                <select id="source-language" disabled></select>
+              </div>
+              <div class="field">
+                <label for="target-language">Guest language</label>
+                <select id="target-language" disabled></select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="language-mode">Speech recognition</label>
+              <select id="language-mode">
+                <option value="auto">Detect language</option>
+                <option value="manual">Use my selected language</option>
+              </select>
+            </div>
+            <div class="field-pair">
+              <div class="field">
+                <label for="audio-mode">Incoming audio</label>
+                <select id="audio-mode">
+                  <option value="translated">Translated voice</option>
+                  <option value="original">Original voice</option>
+                  <option value="both">Both voices</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="voice">Voice for guest</label>
+                <select id="voice"><option value="">Default voice</option></select>
+              </div>
+            </div>
+            <button class="button button-secondary" id="test-voice" type="button">Test voice</button>
+            <p id="voice-status" class="settings-note" role="status" hidden></p>
+            <p class="settings-note">Headphones help prevent translated audio from being picked up by your microphone.</p>
+            <details class="glossary">
+              <summary>Term glossary</summary>
+              <div class="field">
+                <label for="glossary">One preferred translation per line</label>
+                <textarea id="glossary" rows="3" maxlength="2000" placeholder="invoice = factura"></textarea>
+              </div>
+              <button class="button button-secondary" id="save-glossary" type="button">Apply glossary</button>
+              <p id="glossary-status" class="settings-note" role="status">Glossary terms apply to your outgoing translations.</p>
+            </details>
+          </div>
+        </section>
+
+        <section class="settings-panel device-panel" aria-labelledby="devices-heading">
+          <div class="panel-title settings-title">
+            <div class="section-icon" aria-hidden="true">◉</div>
+            <h2 id="devices-heading">Audio devices</h2>
+          </div>
+          <div class="settings-body device-body">
+            <div class="field">
+              <label for="microphone-device">Microphone</label>
+              <select id="microphone-device"><option value="">Default microphone</option></select>
+            </div>
+            <div class="device-action">
+              <button class="button button-secondary" id="test-microphone" type="button">Test microphone</button>
+              <meter id="microphone-level" min="0" max="1" value="0" aria-label="Microphone signal"></meter>
+            </div>
+            <div class="field device-speaker">
+              <label for="speaker-device">Speaker</label>
+              <select id="speaker-device"><option value="">Default speaker</option></select>
+            </div>
+            <button class="button button-secondary" id="test-speaker" type="button">Test speaker</button>
+            <p id="device-status" class="settings-note" role="status"></p>
           </div>
         </section>
       </aside>
     </div>
   </main>
   <audio id="remote-audio" autoplay playsinline></audio>
+  <audio id="translated-audio" autoplay playsinline></audio>
+  <audio id="speaker-test-audio" playsinline></audio>
+  <audio id="voice-test-audio" preload="none" playsinline></audio>
 </body>
 </html>

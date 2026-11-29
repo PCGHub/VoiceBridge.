@@ -1,8 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import { createRequire } from 'node:module'
-import { AccessToken, RoomConfiguration, RoomServiceClient, TrackSource } from 'livekit-server-sdk'
+import { isIP } from 'node:net'
+import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk'
+import { capability, createRoomStore, hashSecret, heartbeatSeconds, makeMembership, makeRoom, tokenSeconds, uuid } from './rooms.mjs'
 
 const require = createRequire(import.meta.url)
 const liveKitBrowserSdk = require.resolve('livekit-client')
@@ -14,15 +16,24 @@ const languageCodes = new Set(languages.map(({ code }) => code))
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
+  ['/call', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/pcm.js', ['pcm.js', 'text/javascript; charset=utf-8']],
+  ['/pcm-worklet.js', ['pcm-worklet.js', 'text/javascript; charset=utf-8']],
+  ['/speech-client.js', ['speech-client.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/voices/en-heart.wav', ['voices/en-heart.wav', 'audio/wav']],
+  ['/voices/en-adam.wav', ['voices/en-adam.wav', 'audio/wav']],
+  ['/voices/es-dora.wav', ['voices/es-dora.wav', 'audio/wav']],
+  ['/voices/es-alex.wav', ['voices/es-alex.wav', 'audio/wav']],
+  ['/voices/es-santa.wav', ['voices/es-santa.wav', 'audio/wav']],
 ])
 const maxBodyBytes = 4096
 const maxTranslationLength = 600
 const maxPendingTranslations = 6
 const maxPendingRoomRequests = 12
-const roomSettings = { maxParticipants: 2, emptyTimeout: 60, departureTimeout: 20 }
-const invitation = /^[A-Za-z0-9_-]{43}$/
+const roomSettings = { maxParticipants: 2, emptyTimeout: 120, departureTimeout: 120 }
+const roomActionLimits = { create: 10, check: 60, join: 30, heartbeat: 120, leave: 60, end: 60, token: 60 }
 
 const responseHeaders = {
   'Cache-Control': 'no-store',
@@ -138,7 +149,7 @@ function rateLimiter(limit) {
   const rates = new Map()
   return (request) => {
     const now = Date.now()
-    const address = request.socket.remoteAddress
+    const address = clientAddress(request)
     let rate = rates.get(address)
     if (!rate || now >= rate.expires) {
       if (rates.size >= 2048) {
@@ -157,6 +168,14 @@ function rateLimiter(limit) {
   }
 }
 
+function clientAddress(request) {
+  if (process.env.VERCEL === '1') {
+    const forwarded = request.headers['x-vercel-forwarded-for']
+    if (typeof forwarded === 'string' && isIP(forwarded)) return forwarded
+  }
+  return request.socket?.remoteAddress ?? 'unknown'
+}
+
 function parseLiveKitUrl(raw) {
   if (!raw) return undefined
   const parsed = new URL(raw)
@@ -169,6 +188,64 @@ function parseLiveKitUrl(raw) {
   return parsed.origin
 }
 
+function parseSpeechUrl(raw) {
+  if (!raw) return undefined
+  const url = new URL(raw)
+  if (url.username || url.password || url.search || url.hash || !['wss:', 'ws:'].includes(url.protocol)
+    || (url.protocol === 'ws:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) {
+    throw new Error('SPEECH_WS_URL must use a secure WebSocket URL, or localhost for development.')
+  }
+  return url.href
+}
+
+function speechToken(secret, room, member) {
+  const now = Math.floor(Date.now() / 1000)
+  const header = Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'HS256' })).toString('base64url')
+  const body = Buffer.from(JSON.stringify({
+    sub: member, room, aud: 'voicebridge-speech', iat: now, exp: now + 120,
+  })).toString('base64url')
+  const content = `${header}.${body}`
+  return `${content}.${createHmac('sha256', secret).update(content).digest('base64url')}`
+}
+
+function checkAuthorization(provided, secret) {
+  if (!secret || typeof provided !== 'string') return false
+  const expected = Buffer.from(`Bearer ${secret}`)
+  const actual = Buffer.from(provided)
+  return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
+function participantInput(input, role) {
+  const defaultName = role === 'host' ? 'Host' : 'Guest'
+  const name = input.name === undefined ? defaultName
+    : typeof input.name === 'string' ? input.name.trim() : null
+  const language = input.language ?? 'auto'
+  if (!isText(name, 60) || /[\u0000-\u001f\u007f]/.test(name) || !(language === 'auto' || languageCodes.has(language))) {
+    throw new HttpError(400, 'Provide a name of 1–60 characters and a supported language.')
+  }
+  return makeMembership({ role, name, language })
+}
+
+function membershipOutput(room, member) {
+  const { session, role, name, language } = member
+  return { room, session, role, name, language, heartbeatSeconds }
+}
+
+function providerRoom(room) {
+  return `vb_${room}`
+}
+
+function failFor(code) {
+  switch (code) {
+    case 'ok': return
+    case 'rate': throw new HttpError(429, 'Rate limit reached. Try again shortly.')
+    case 'gone': throw new HttpError(410, 'This invitation or call has expired or ended.')
+    case 'full': throw new HttpError(409, 'This call already has two participants.')
+    case 'forbidden': throw new HttpError(403, 'This call session is not authorized.')
+    default: throw new HttpError(503, 'The room service is temporarily unavailable.')
+  }
+}
+
 function createApi({
   translator = process.env.TRANSLATION_URL || 'http://127.0.0.1:8766',
   translationApiKey = process.env.TRANSLATION_API_KEY,
@@ -177,6 +254,12 @@ function createApi({
   liveKitApiKey = process.env.LIVEKIT_API_KEY,
   liveKitApiSecret = process.env.LIVEKIT_API_SECRET,
   roomService,
+  roomStore,
+  speechWsUrl = process.env.SPEECH_WS_URL,
+  speechTokenSecret = process.env.SPEECH_TOKEN_SECRET,
+  strictAdmission = process.env.LIVEKIT_STRICT_ADMISSION === '1',
+  cronSecret = process.env.CRON_SECRET,
+  legacyTextTranslation = process.env.ENABLE_LEGACY_TEXT_TRANSLATION === '1',
 } = {}) {
   const translatorOrigin = new URL(translator)
   if (!['http:', 'https:'].includes(translatorOrigin.protocol)
@@ -190,23 +273,102 @@ function createApi({
   const translateEndpoint = new URL('/translate', translatorOrigin)
   const expectedOrigin = parsePublicOrigin(publicOrigin)
   const roomUrl = parseLiveKitUrl(liveKitUrl)
-  const liveKitReady = Boolean(roomUrl && liveKitApiKey && liveKitApiSecret)
+  const speechUrl = parseSpeechUrl(speechWsUrl)
+  const speechReady = Boolean(speechUrl && speechTokenSecret && Buffer.byteLength(speechTokenSecret) >= 32)
+  const configured = Boolean(roomUrl && liveKitApiKey && liveKitApiSecret)
+  const ownsStore = roomStore === undefined && configured
+  const store = ownsStore ? createRoomStore() : roomStore
+  const liveKitReady = Boolean(configured && store)
   if (liveKitReady && !roomService) {
     roomService = new RoomServiceClient(
       roomUrl.replace(/^ws/, 'http'), liveKitApiKey, liveKitApiSecret, { requestTimeout: 8 },
     )
   }
   const limitTranslation = rateLimiter(240)
-  const limitTokens = rateLimiter(30)
   let pendingTranslations = 0
   let pendingRooms = 0
+  let sweeping = false
 
-  function post(handler) {
+  async function run(action, input) {
+    if (!store) throw new HttpError(503, 'Room persistence is not configured.')
+    try {
+      return await store.run(action, input)
+    } catch {
+      throw new HttpError(503, 'The room service is temporarily unavailable.')
+    }
+  }
+
+  function rate(request, action) {
+    const address = clientAddress(request)
+    return { key: hashSecret(`${action}:${address}`), limit: roomActionLimits[action] }
+  }
+
+  async function removeParticipant(room, member) {
+    try {
+      await roomService.removeParticipant(providerRoom(room), member, {
+        revokeTokenTs: BigInt(Math.floor(Date.now() / 1000) + 1),
+      })
+    } catch (error) {
+      if (error.code !== 'not_found' && error.status !== 404) throw error
+    }
+  }
+
+  async function deleteRoom(room) {
+    try {
+      await roomService.deleteRoom(providerRoom(room))
+    } catch (error) {
+      if (error.code !== 'not_found' && error.status !== 404) throw error
+    }
+    await run('deleted', { room })
+  }
+
+  async function cleanup(work) {
+    if (!work || !roomService) return true
+    const { room, members } = work
+    try {
+      if (work.delete) {
+        // Delete first to close admission on a provider configured with automatic creation disabled.
+        await deleteRoom(room)
+        // A provider with revocation support can additionally invalidate refreshed or delayed tokens.
+        await Promise.allSettled(members.map((member) => removeParticipant(room, member)))
+      } else {
+        const outcomes = await Promise.allSettled(members.map(async (memberId) => {
+          await removeParticipant(room, memberId)
+          await run('kicked', { room, memberId })
+        }))
+        return outcomes.every(({ status }) => status === 'fulfilled')
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function sweep() {
+    if (!liveKitReady || sweeping) return
+    sweeping = true
+    try {
+      const result = await run('sweep', {})
+      failFor(result.code)
+      const outcomes = await Promise.all(result.work.map(cleanup))
+      if (!outcomes.every(Boolean)) throw new HttpError(503, 'Media cleanup is pending a retry.')
+    } finally {
+      sweeping = false
+    }
+  }
+
+  function post(handler, { worker = false } = {}) {
     return async (request, response) => {
       for (const [name, value] of Object.entries(responseHeaders)) response.setHeader(name, value)
       try {
         if (request.method !== 'POST') throw new HttpError(405, 'Use POST.')
-        if (!originMatches(request, expectedOrigin)) throw new HttpError(403, 'Origin is not allowed.')
+        if (worker) {
+          if (!speechReady || !checkAuthorization(request.headers.authorization, speechTokenSecret)) {
+            throw new HttpError(403, 'Worker is not authorized.')
+          }
+        } else if (!originMatches(request, expectedOrigin)) {
+          throw new HttpError(403, 'Origin is not allowed.')
+        }
         await handler(request, response)
       } catch (error) {
         respondToError(response, error)
@@ -217,29 +379,96 @@ function createApi({
   const config = (request, response) => {
     for (const [name, value] of Object.entries(responseHeaders)) response.setHeader(name, value)
     if (!['GET', 'HEAD'].includes(request.method)) return sendJson(response, 405, { error: 'Use GET.' })
-    sendJson(response, 200, { languages, liveKitReady })
+    sendJson(response, 200, { languages, liveKitReady, speechReady, strictAdmission })
   }
 
-  const token = post(async (request, response) => {
-    limitTokens(request)
-    const input = await readJson(request)
-    if (typeof input?.room !== 'string' || !invitation.test(input.room)) {
-      throw new HttpError(400, 'Use a valid 43-character invitation token.')
+  function sessionInput(input) {
+    if (typeof input?.room !== 'string' || !uuid.test(input.room) || typeof input?.session !== 'string'
+      || !capability.test(input.session)) {
+      throw new HttpError(400, 'Provide a valid call session.')
     }
-    if (!liveKitReady) throw new HttpError(503, 'LiveKit is not configured.')
-    if (pendingRooms >= maxPendingRoomRequests) throw new HttpError(503, 'Calls are busy. Try again shortly.')
+    return { room: input.room, hash: hashSecret(input.session) }
+  }
 
-    const name = `vb_${input.room}`
-    pendingRooms++
+  const rooms = post(async (request, response) => {
+    const input = await readJson(request)
+    const action = input?.action
+    if (!['create', 'check', 'join', 'heartbeat', 'leave', 'end'].includes(action)) {
+      throw new HttpError(400, 'Provide a supported room operation.')
+    }
+    const actionRate = rate(request, action)
+    if (action === 'create') {
+      if (!liveKitReady) throw new HttpError(503, 'LiveKit and room persistence are not configured.')
+      if (pendingRooms >= maxPendingRoomRequests) throw new HttpError(503, 'Calls are busy. Try again shortly.')
+      const room = makeRoom()
+      const member = participantInput(input, 'host')
+      let reserved = false
+      pendingRooms++
+      try {
+        const created = await run('create', {
+          room: room.id, inviteHash: room.hash,
+          member: { id: member.id, hash: member.hash, name: member.name, language: member.language },
+          rate: actionRate,
+        })
+        failFor(created.code)
+        reserved = true
+        const provisioned = await roomService.createRoom({ name: providerRoom(room.id), ...roomSettings })
+        if (provisioned?.maxParticipants !== undefined && provisioned.maxParticipants !== roomSettings.maxParticipants) {
+          throw new Error('Could not configure the call capacity.')
+        }
+        const result = await run('activate', { room: room.id })
+        failFor(result.code)
+        return sendJson(response, 200, {
+          ...membershipOutput(room.id, member), invite: room.invite, inviteExpiresAt: created.inviteExpiresAt,
+        })
+      } catch (error) {
+        // A provider timeout can hide successful creation. Tombstone the room and attempt removal.
+        if (reserved) {
+          await run('abort', { room: room.id }).catch(() => {})
+          await deleteRoom(room.id).catch(() => {})
+        } else if (error instanceof HttpError) {
+          throw error
+        }
+        throw new HttpError(503, 'The call service is temporarily unavailable.')
+      } finally {
+        pendingRooms--
+      }
+    }
+    if (action === 'check' || action === 'join') {
+      if (typeof input.invite !== 'string' || !capability.test(input.invite)) {
+        throw new HttpError(410, 'This invitation or call has expired or ended.')
+      }
+      const member = action === 'join' ? participantInput(input, 'guest') : null
+      const result = await run(action, {
+        inviteHash: hashSecret(input.invite), rate: actionRate,
+        ...(member && { member: { id: member.id, hash: member.hash, name: member.name, language: member.language } }),
+      })
+      await cleanup(result.cleanup)
+      failFor(result.code)
+      if (!member) return sendJson(response, 200, { status: 'open' })
+      return sendJson(response, 200, membershipOutput(result.room, member))
+    }
+    const session = sessionInput(input)
+    const result = await run(action, { ...session, rate: actionRate })
+    const cleaned = await cleanup(result.cleanup)
+    failFor(result.code)
+    const status = result.ended || action === 'end' ? 'ended' : action === 'leave' ? 'left' : 'open'
+    sendJson(response, 200, { status, ...(!cleaned && { mediaCleanupPending: true }) })
+  })
+
+  const token = post(async (request, response) => {
+    const session = sessionInput(await readJson(request))
+    if (!liveKitReady) throw new HttpError(503, 'LiveKit is not configured.')
+    const result = await run('token', { ...session, rate: rate(request, 'token') })
+    const cleaned = await cleanup(result.cleanup)
+    failFor(result.code)
+    if (!cleaned) throw new HttpError(503, 'The call is clearing an expired connection. Try again shortly.')
+    const member = result.member
+    const name = providerRoom(session.room)
     try {
-      const room = await roomService.createRoom({ name, ...roomSettings })
-      if (room?.maxParticipants !== undefined && room.maxParticipants !== roomSettings.maxParticipants) {
-        throw new HttpError(503, 'Could not configure the call capacity.')
-      }
-      if (room?.numParticipants >= roomSettings.maxParticipants) {
-        throw new HttpError(409, 'This call already has two participants.')
-      }
-      const access = new AccessToken(liveKitApiKey, liveKitApiSecret, { ttl: 120, identity: randomUUID() })
+      const access = new AccessToken(liveKitApiKey, liveKitApiSecret, {
+        ttl: tokenSeconds, identity: member.id, name: member.name,
+      })
       access.addGrant({
         roomJoin: true,
         room: name,
@@ -248,18 +477,48 @@ function createApi({
         canSubscribe: true,
         canPublishData: true,
       })
-      // Delayed joins can arrive after an empty room expires. Preserve the room limit on recreation.
-      access.roomConfig = new RoomConfiguration(roomSettings)
-      sendJson(response, 200, { url: roomUrl, token: await access.toJwt() })
+      const jwt = await access.toJwt()
+      const authorized = await run('token', session)
+      failFor(authorized.code)
+      sendJson(response, 200, {
+        url: roomUrl, token: jwt,
+        ...(speechReady && { speech: { url: speechUrl, token: speechToken(speechTokenSecret, session.room, member.id) } }),
+      })
     } catch (error) {
       if (error instanceof HttpError) throw error
       throw new HttpError(503, 'The call service is temporarily unavailable.')
-    } finally {
-      pendingRooms--
     }
   })
 
+  const speech = post(async (request, response) => {
+    const input = await readJson(request)
+    if (typeof input?.room !== 'string' || !uuid.test(input.room)
+      || typeof input?.member !== 'string' || !uuid.test(input.member)) {
+      throw new HttpError(400, 'Provide a valid room and membership.')
+    }
+    const result = await run('authorize', { room: input.room, memberId: input.member })
+    await cleanup(result.cleanup)
+    failFor(result.code)
+    sendJson(response, 200, { status: 'open' })
+  }, { worker: true })
+
+  const maintenance = async (request, response) => {
+    for (const [name, value] of Object.entries(responseHeaders)) response.setHeader(name, value)
+    try {
+      if (request.method !== 'GET') throw new HttpError(405, 'Use GET.')
+      if (!cronSecret || Buffer.byteLength(cronSecret) < 32
+        || !checkAuthorization(request.headers.authorization, cronSecret)) {
+        throw new HttpError(403, 'Maintenance is not authorized.')
+      }
+      await sweep()
+      sendJson(response, 200, { status: 'ok' })
+    } catch (error) {
+      respondToError(response, error)
+    }
+  }
+
   const translate = post(async (request, response) => {
+    if (!legacyTextTranslation) throw new HttpError(404, 'Page not found.')
     limitTranslation(request)
     const input = translationInput(await readJson(request))
     if (input.from === input.to) return sendJson(response, 200, { translation: input.text })
@@ -302,7 +561,10 @@ function createApi({
       pendingTranslations--
     }
   })
-  return { config, token, translate }
+  return {
+    config, rooms, token, translate, speech, maintenance, sweep,
+    close: () => { if (ownsStore) store?.close?.() },
+  }
 }
 
 export const apiHandlers = createApi()
@@ -312,8 +574,11 @@ export function createVoiceBridge(options) {
   const assets = options?.assets ?? new URL('./public/', import.meta.url)
   const routes = new Map([
     ['/api/config', handlers.config],
+    ['/api/rooms', handlers.rooms],
     ['/api/token', handlers.token],
     ['/api/translate', handlers.translate],
+    ['/api/speech', handlers.speech],
+    ['/api/maintenance', handlers.maintenance],
   ])
   const server = http.createServer({
     requestTimeout: 15_000,
@@ -341,12 +606,17 @@ export function createVoiceBridge(options) {
     }
   })
   server.maxConnections = 512
+  if (options) server.on('close', handlers.close)
   return server
 }
 
 if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file:').href) {
   const port = Number(process.env.PORT || 8080)
   const server = createVoiceBridge()
+  const sweeper = setInterval(() => {
+    apiHandlers.sweep().catch(() => console.warn('Room cleanup will retry.'))
+  }, 30_000).unref()
+  server.on('close', () => clearInterval(sweeper))
   server.listen(port, process.env.HOST || '0.0.0.0', () => {
     console.log(`VoiceBridge listening on port ${server.address().port}`)
   })

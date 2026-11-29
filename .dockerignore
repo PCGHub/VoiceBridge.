@@ -5,3 +5,8 @@ node_modules
 .env
 playwright-report
 test-results
+
+.voicebridge
+.vercel-output
+speech/.venv
+speech/models

@@ -1,329 +1,335 @@
+import { SpeechClient } from "./speech-client.js";
+
 const ui = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((element) => [element.id, element]),
 );
-const SpeechRecognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
 const liveKit = window.LivekitClient;
 liveKit?.setLogLevel("warn");
-const topic = "voicebridge";
+const AudioContextClass = window.AudioContext ?? window.webkitAudioContext;
+const invitationPattern = /^[A-Za-z0-9_-]{32,150}$/;
+const topic = "voicebridge-preferences";
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
-const roomPattern = /^[A-Za-z0-9_-]{43}$/;
-const captionLimit = 600;
-const translationLimit = 2000;
+const defaultVoices = [
+  { id: "en-heart", language: "en", label: "Heart" },
+  { id: "en-adam", language: "en", label: "Adam" },
+  { id: "es-dora", language: "es", label: "Dora" },
+  { id: "es-alex", language: "es", label: "Alex" },
+  { id: "es-santa", language: "es", label: "Santa" },
+];
 
-let configuration;
-let languageByCode = new Map();
+let config;
+let languages = new Map();
+let voices = defaultVoices;
+let pendingInvite = null;
 let activeCall = null;
-let visibleRoom = readRoom();
-let noticeKind = null;
+let glossary = [];
+let noticeKind;
+let testMicrophone = null;
+let speakerTestContext = null;
 
-function readRoom() {
-  const room = new URLSearchParams(location.hash.slice(1)).get("room");
-  return roomPattern.test(room ?? "") ? room : null;
-}
-
-function makeRoom() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-}
-
-function invitationUrl(room) {
-  const url = new URL(location.origin + location.pathname);
-  url.hash = new URLSearchParams({ room });
-  return url.href;
-}
-
-function toggleJoin() {
-  ui.join.disabled = !configuration || configuration.liveKitReady === false
-    || !liveKit || !window.isSecureContext || !ui.consent.checked || !!activeCall;
-}
-
-function showInvite(room) {
-  const url = room ? invitationUrl(room) : "";
-  ui["invite-link"].value = url;
-  ui["invite-link"].hidden = !url;
-  ui["copy-link"].disabled = !url;
-  ui["invite-description"].textContent = url
-    ? "Anyone with this link can join while a spot is open. Share it privately."
-    : "Start a call to get a link for one other person.";
-  ui["copy-status"].hidden = true;
-}
-
-function setStatus(label, state) {
-  const status = ui["connection-status"];
-  status.dataset.state = state;
-  ui["connection-label"].textContent = label;
-  document.querySelector(".call-panel").toggleAttribute("data-live", state === "live");
-}
-
-function notice(message, kind = null) {
+function showNotice(message, kind = null) {
   ui.notice.textContent = message;
   ui.notice.hidden = !message;
   noticeKind = kind;
 }
 
+function setStatus(label, state) {
+  ui["connection-label"].textContent = label;
+  ui["connection-status"].dataset.state = state;
+  document.querySelector(".call-panel").toggleAttribute("data-live", state === "live");
+}
+
+function toggleJoin() {
+  ui.join.disabled = !config || config.liveKitReady === false || !liveKit
+    || !window.isSecureContext || !navigator.mediaDevices?.getUserMedia
+    || !ui.consent.checked || !!activeCall;
+}
+
+function setPage(invited = false) {
+  const inCall = !!activeCall?.connected;
+  ui["page-title"].textContent = inCall
+    ? "Conversation room"
+    : invited ? "Join a conversation" : "Speak in your own language.";
+  ui["page-description"].textContent = inCall
+    ? "Original audio, translated voices, and captions in one place."
+    : invited
+      ? "Choose your language and microphone before you join."
+      : "Make a private voice call with live English and Spanish captions and translated audio.";
+  ui["call-heading"].textContent = inCall ? "Voice call" : invited ? "Incoming invitation" : "New voice call";
+  ui["room-status"].textContent = invited
+    ? "You were invited to a two-person voice call."
+    : "Start a two-person room, then share its invitation.";
+  ui.join.textContent = invited ? "Join call" : "New call";
+}
+
+class RequestError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function post(path, data, { keepalive = false } = {}) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+    cache: "no-store",
+    signal: AbortSignal.timeout(12_000),
+    keepalive,
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new RequestError(typeof result.error === "string" ? result.error : "The call service is unavailable.", response.status);
+  }
+  return result;
+}
+
+function roomAction(action, data, options) {
+  return post("/api/rooms", { action, ...data }, options);
+}
+
+function membershipData(call) {
+  return { room: call.membership.room, session: call.membership.session };
+}
+
+function showInvite(call) {
+  const { invite, inviteExpiresAt } = call.membership;
+  if (!invite) return;
+  const url = new URL("/call", location.origin);
+  url.hash = new URLSearchParams({ invite });
+  ui["invite-link"].value = url.href;
+  ui["invite-panel"].hidden = false;
+  if (inviteExpiresAt) {
+    const expires = new Date(inviteExpiresAt);
+    if (!Number.isNaN(expires.valueOf())) {
+      const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(expires);
+      ui["invite-description"].textContent = `Share privately with one person. This link expires at ${time}.`;
+    }
+  }
+}
+
+function selectOptions(select, options, selected) {
+  select.replaceChildren();
+  for (const { value, label } of options) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.append(option);
+  }
+  if (options.some(({ value }) => value === selected)) select.value = selected;
+}
+
 function labelFor(code) {
-  return languageByCode.get(code)?.label ?? code;
+  return languages.get(code)?.label ?? code;
+}
+
+function alternateLanguage(current) {
+  return [...languages.keys()].find((code) => code !== current) ?? current;
+}
+
+function activeTarget() {
+  return activeCall?.guestLanguage ?? ui["target-language"].value;
+}
+
+function updateVoiceOptions() {
+  const target = activeTarget();
+  const selected = ui.voice.value;
+  const options = voices.filter((voice) => voice.language === target)
+    .map(({ id, label }) => ({ value: id, label }));
+  selectOptions(ui.voice, [{ value: "", label: "Default voice" }, ...options], selected);
 }
 
 function updateLanguages() {
   const source = ui["source-language"].value;
-  ui["local-language"].textContent = labelFor(source);
-  const guestLanguage = activeCall?.guestLanguage;
-  ui["target-language"].disabled = !configuration || !!guestLanguage;
-  if (guestLanguage) ui["target-language"].value = guestLanguage;
-  ui["remote-language"].textContent = activeCall?.room?.remoteParticipants.size
-    ? labelFor(guestLanguage ?? ui["target-language"].value)
-    : "Awaiting guest";
+  ui["local-language"].textContent = ui["language-mode"].value === "auto"
+    ? `${labelFor(source)} · Auto detect` : labelFor(source);
+  const guest = activeCall?.guestLanguage;
+  if (guest) ui["target-language"].value = guest;
+  ui["target-language"].disabled = !config || !!guest;
+  ui["remote-language"].textContent = activeCall?.room.remoteParticipants.size
+    ? labelFor(activeTarget()) : "Awaiting guest";
+  updateVoiceOptions();
 }
 
-function updateRoomStatus() {
-  const call = activeCall;
-  if (!call?.connected) return;
-  const guestPresent = call.room.remoteParticipants.size > 0;
-  ui["remote-person"].toggleAttribute("data-active", guestPresent);
-  document.body.toggleAttribute("data-guest-present", guestPresent);
-  setStatus(guestPresent ? "Connected" : "Waiting for guest", guestPresent ? "live" : "pending");
-  ui["room-status"].textContent = guestPresent
-    ? "Your guest is in the room."
-    : "Share your invitation link to bring in one guest.";
+function settings() {
+  return {
+    from: ui["language-mode"].value === "auto" ? "auto" : ui["source-language"].value,
+    to: activeTarget(),
+    ...(ui.voice.value && { voice: ui.voice.value }),
+    glossary,
+  };
+}
+
+function updateSpeech() {
+  activeCall?.speech?.update(settings());
+}
+
+function updateCallStatus(call) {
+  if (activeCall !== call || !call.connected) return;
+  const guest = call.room.remoteParticipants.values().next().value;
+  const present = !!guest;
+  ui["guest-name"].textContent = guest?.name || "Guest";
+  ui["remote-person"].toggleAttribute("data-active", present);
+  document.body.toggleAttribute("data-guest-present", present);
+  setStatus(present ? "Connected" : "Waiting for guest", present ? "live" : "pending");
+  ui["room-status"].textContent = present
+    ? "Your call is live."
+    : call.membership.role === "host" ? "Share the invitation to bring in your guest." : "Waiting for the other participant to reconnect.";
   updateLanguages();
 }
 
-function renderCaption({ text, translation, from, to }, speaker) {
+async function publishLanguage(call) {
+  if (activeCall !== call || !call.connected || !call.room.remoteParticipants.size) return;
+  try {
+    const payload = encoder.encode(JSON.stringify({ language: ui["source-language"].value }));
+    await call.room.localParticipant.publishData(payload, { reliable: true, topic });
+  } catch {
+    // Room reconnect events retry the announcement.
+  }
+}
+
+function receiveLanguage(call, bytes, participant, receivedTopic) {
+  if (activeCall !== call || receivedTopic !== topic || !participant || bytes.length > 256) return;
+  try {
+    const { language } = JSON.parse(decoder.decode(bytes));
+    if (!languages.has(language)) return;
+    const first = !call.guestLanguage;
+    call.guestLanguage = language;
+    updateLanguages();
+    updateSpeech();
+    if (first) void publishLanguage(call);
+  } catch {
+    // Ignore updates that aren't recognized preference messages.
+  }
+}
+
+function renderCaption(call, event) {
+  if (typeof event.text !== "string" || !event.text.trim() || !event.id) return;
+  if (event.text.length > 4000 || typeof event.speaker !== "string") return;
+  const key = `${event.speaker}:${event.id}`;
   const transcript = ui.transcript;
   const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 35;
-  const line = document.createElement("li");
-  line.className = "caption-line";
+  const speaker = event.speaker === call.speaker ? "You" : ui["guest-name"].textContent;
+  let entry = call.captions.get(key);
 
-  const attribution = document.createElement("div");
-  attribution.className = "caption-speaker";
-  attribution.textContent = speaker;
+  if (!entry) {
+    const line = document.createElement("li");
+    line.className = "caption-line";
 
-  const pair = document.createElement("span");
-  pair.className = "caption-pair";
-  pair.textContent = `${labelFor(from)} → ${labelFor(to)}`;
-  attribution.append(pair);
+    const attribution = document.createElement("div");
+    attribution.className = "caption-speaker";
+    attribution.textContent = speaker;
 
-  const original = document.createElement("p");
-  original.className = "caption-original";
-  original.lang = from;
-  original.textContent = text;
+    const pair = document.createElement("span");
+    pair.className = "caption-pair";
+    attribution.append(pair);
 
-  const translated = document.createElement("p");
-  translated.className = "caption-translation";
-  translated.lang = to;
-  translated.textContent = translation || "Translation unavailable";
+    const original = document.createElement("p");
+    original.className = "caption-original";
 
-  line.append(attribution, original, translated);
-  ui["empty-captions"].hidden = true;
-  const list = ui["caption-list"];
-  list.append(line);
-  while (list.children.length > 120) list.firstElementChild.remove();
+    const translation = document.createElement("p");
+    translation.className = "caption-translation";
+
+    line.append(attribution, original, translation);
+    ui["empty-captions"].hidden = true;
+    ui["caption-list"].append(line);
+    entry = { line, pair, original, translation };
+    call.captions.set(key, entry);
+    if (call.captions.size > 120) {
+      const oldest = call.captions.keys().next().value;
+      call.captions.get(oldest).line.remove();
+      call.captions.delete(oldest);
+    }
+  }
+
+  const from = languages.has(event.from) ? event.from : "";
+  const to = languages.has(event.to) ? event.to : "";
+  entry.pair.textContent = from && to ? `${labelFor(from)} → ${labelFor(to)}` : labelFor(from);
+  entry.original.lang = from;
+  entry.original.textContent = event.text;
+  entry.translation.lang = to;
+  entry.translation.toggleAttribute("data-pending", event.type !== "translated");
+  if (typeof event.translation === "string" && event.translation.length <= 6000) {
+    entry.translation.textContent = event.translation;
+  } else if (event.type === "recognized") {
+    entry.translation.textContent = "Translating…";
+  }
   if (atBottom) transcript.scrollTop = transcript.scrollHeight;
 }
 
-async function post(path, body, signal) {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-    cache: "no-store",
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = typeof data.error === "string" ? data.error : "The service is unavailable.";
-    throw new Error(message);
-  }
-  return data;
-}
-
-async function publish(call, message) {
-  if (activeCall !== call || !call.connected || !call.room.remoteParticipants.size) return;
-  try {
-    await call.room.localParticipant.publishData(
-      encoder.encode(JSON.stringify(message)),
-      { reliable: true, topic },
-    );
-  } catch {
-    if (activeCall === call) notice("Couldn’t send updates to your guest. Rejoin if the problem continues.", "connection");
-  }
-}
-
-function publishLanguage(call) {
-  return publish(call, { type: "language", language: ui["source-language"].value });
-}
-
-function stopRecognition(call) {
-  clearTimeout(call.recognitionTimer);
-  const recognition = call.recognition;
-  call.recognition = null;
-  if (recognition) {
-    recognition.onend = null;
-    recognition.onerror = null;
-    recognition.onresult = null;
-    try {
-      recognition.abort();
-    } catch {
-      // Some engines end recognition before the abort request is processed.
-    }
-  }
-}
-
-function canRecognize(call) {
-  return !!SpeechRecognition && activeCall === call && call.connected
-    && !call.muted && !call.recognitionBlocked && !call.speaking;
-}
-
-function queueRecognition(call, delay = 350) {
-  clearTimeout(call.recognitionTimer);
-  if (canRecognize(call)) {
-    call.recognitionTimer = setTimeout(() => startRecognition(call), delay);
-  }
-}
-
-function finishSpeech(call) {
+function speechEvent(call, event) {
   if (activeCall !== call) return;
-  call.speaking = false;
-  queueRecognition(call);
-}
-
-function speak(call, text, language) {
-  if (!ui["translated-audio"].checked || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = languageByCode.get(language)?.speechLocale ?? language;
-  call.speaking = true;
-  stopRecognition(call);
-  call.speechCount += 1;
-  const finish = () => {
-    if (activeCall !== call || call.speechCount === 0) return;
-    call.speechCount -= 1;
-    if (call.speechCount === 0) finishSpeech(call);
-  };
-  utterance.onend = finish;
-  utterance.onerror = finish;
-  try {
-    window.speechSynthesis.speak(utterance);
-  } catch {
-    finish();
-  }
-}
-
-function splitCaption(transcript) {
-  const segments = [];
-  let remaining = transcript.trim();
-  while (remaining.length > captionLimit) {
-    const whitespace = remaining.lastIndexOf(" ", captionLimit);
-    let boundary = whitespace > captionLimit / 2 ? whitespace : captionLimit;
-    if (/[\uD800-\uDBFF]/u.test(remaining.charAt(boundary - 1))) boundary -= 1;
-    segments.push(remaining.slice(0, boundary).trim());
-    remaining = remaining.slice(boundary).trimStart();
-  }
-  if (remaining) segments.push(remaining);
-  return segments;
-}
-
-async function translateAndShare(call, text, from, to) {
-  let translation = "";
-  try {
-    const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(25_000)]);
-    const result = await post("/api/translate", { text, from, to }, signal);
-    if (typeof result.translation !== "string" || !result.translation.trim()) {
-      throw new Error("The translation service returned no text.");
+  if (event.type === "ready") {
+    call.speaker = event.speaker;
+    call.speechAttempts = 0;
+    if (Array.isArray(event.voices)) {
+      voices = event.voices.filter((voice) => typeof voice?.id === "string"
+        && typeof voice.label === "string" && languages.has(voice.language));
+      updateVoiceOptions();
     }
-    translation = result.translation;
-    if (activeCall === call && noticeKind === "translation") notice("");
-  } catch (error) {
-    if (activeCall !== call || call.abort.signal.aborted) return;
-    notice(`Translation unavailable. ${error.message}`, "translation");
-  }
-  if (activeCall !== call) return;
-  const caption = { type: "caption", text, translation, from, to };
-  renderCaption(caption, "You");
-  await publish(call, caption);
-}
-
-function startRecognition(call) {
-  if (!canRecognize(call) || call.recognition) return;
-  const source = ui["source-language"].value;
-  const recognition = new SpeechRecognition();
-  const startTime = performance.now();
-  recognition.continuous = true;
-  recognition.interimResults = false;
-  recognition.lang = languageByCode.get(source).speechLocale;
-
-  recognition.onresult = (event) => {
-    if (!canRecognize(call)) return;
-    const target = ui["target-language"].value;
-    for (let index = event.resultIndex; index < event.results.length; index += 1) {
-      const segment = event.results[index];
-      if (!segment.isFinal) continue;
-      const transcript = segment[0]?.transcript;
-      if (!transcript) continue;
-      for (const text of splitCaption(transcript)) {
-        call.translations = call.translations.then(() => {
-          if (activeCall === call) return translateAndShare(call, text, source, target);
-        });
-      }
-    }
-  };
-  recognition.onerror = (event) => {
-    if (activeCall !== call || event.error === "no-speech" || event.error === "aborted") return;
-    call.recognitionBlocked = true;
-    notice("Browser speech recognition stopped. Check your browser permissions and connection, then mute and unmute to retry. Your original audio can still be heard.", "recognition");
-  };
-  recognition.onend = () => {
-    if (call.recognition !== recognition) return;
-    call.recognition = null;
-    const delay = performance.now() - startTime < 1000 ? 1500 : 350;
-    queueRecognition(call, delay);
-  };
-  call.recognition = recognition;
-  try {
-    recognition.start();
-  } catch {
-    call.recognition = null;
-    call.recognitionBlocked = true;
-    notice("Speech recognition could not start. Mute and unmute to retry. Original audio remains available.", "recognition");
+    if (noticeKind === "speech") showNotice("");
+  } else if (["recognized", "translated", "partial"].includes(event.type)) {
+    renderCaption(call, event);
+  } else if (event.type === "error") {
+    showNotice(typeof event.message === "string" ? event.message : "Speech translation is temporarily unavailable.", "speech");
   }
 }
 
-function receiveData(call, bytes, participant, receivedTopic) {
-  if (activeCall !== call || receivedTopic !== topic || !participant || bytes.length > 16_384) return;
-  let message;
-  try {
-    message = JSON.parse(decoder.decode(bytes));
-  } catch {
+function speechState(call, state) {
+  if (activeCall === call) ui["speech-status"].textContent = state;
+}
+
+async function reconnectSpeech(call) {
+  if (activeCall !== call || !call.connected) return;
+  call.speechAttempts += 1;
+  if (call.speechAttempts > 3) {
+    speechState(call, "Unavailable");
+    showNotice("Translation disconnected. You can still switch to original voice.", "speech");
     return;
   }
-  if (!message || typeof message !== "object") return;
-  if (message.type === "language" && languageByCode.has(message.language)) {
-    const firstAnnouncement = !call.guestLanguage;
-    call.guestLanguage = message.language;
-    updateLanguages();
-    if (firstAnnouncement) void publishLanguage(call);
-  }
-  if (message.type === "caption" && languageByCode.has(message.from)
-    && languageByCode.has(message.to) && typeof message.text === "string"
-    && message.text.trim() && message.text.length <= captionLimit
-    && typeof message.translation === "string" && message.translation.length <= translationLimit) {
-    renderCaption(message, "Guest");
-    if (message.translation && message.to === ui["source-language"].value && message.from !== message.to) {
-      speak(call, message.translation, message.to);
+  clearTimeout(call.speechRetry);
+  call.speechRetry = setTimeout(async () => {
+    if (activeCall !== call) return;
+    try {
+      const credentials = await post("/api/token", membershipData(call));
+      if (activeCall !== call) return;
+      if (!credentials.speech) {
+        speechState(call, "Unavailable");
+        return;
+      }
+      call.speech.connect(credentials.speech, settings());
+    } catch (error) {
+      if (error.status === 410) void endCall("This call has ended.", "none");
+      else void reconnectSpeech(call);
     }
+  }, 1000 * call.speechAttempts);
+}
+
+async function playAudio(audio) {
+  if (!audio.srcObject || audio.muted) return;
+  try {
+    await audio.play();
+  } catch {
+    if (activeCall) ui["enable-audio"].hidden = false;
   }
 }
 
-async function playOriginal() {
-  if (!ui["remote-audio"].srcObject || !ui["original-audio"].checked) return;
-  try {
-    await ui["remote-audio"].play();
-  } catch {
-    notice("Your browser blocked incoming audio. Switch Original audio off and back on to allow playback.", "audio");
+function applyAudioMode() {
+  const mode = ui["audio-mode"].value;
+  const original = ui["remote-audio"];
+  const translated = ui["translated-audio"];
+  original.muted = mode === "translated";
+  translated.muted = mode === "original";
+  activeCall?.speech?.setAudible(!translated.muted);
+  void playAudio(original);
+  void playAudio(translated);
+}
+
+async function applySpeaker(audio) {
+  if (typeof audio.setSinkId === "function") {
+    await audio.setSinkId(ui["speaker-device"].value);
   }
 }
 
@@ -332,95 +338,173 @@ function attachRoomEvents(call) {
   const room = call.room;
   room.on(RoomEvent.ParticipantConnected, () => {
     if (activeCall !== call) return;
-    updateRoomStatus();
+    updateCallStatus(call);
     void publishLanguage(call);
   });
   room.on(RoomEvent.ParticipantDisconnected, () => {
     if (activeCall !== call) return;
     call.guestLanguage = null;
-    updateRoomStatus();
+    updateCallStatus(call);
+    updateSpeech();
+    if (call.membership.role === "guest") void heartbeat(call);
   });
-  room.on(RoomEvent.TrackSubscribed, (track, publication) => {
-    if (activeCall !== call || track.kind !== Track.Kind.Audio || publication.source !== Track.Source.Microphone) return;
-    track.attach(ui["remote-audio"]);
-    ui["remote-audio"].muted = !ui["original-audio"].checked;
-    void playOriginal();
+  room.on(RoomEvent.TrackSubscribed, (track) => {
+    if (activeCall !== call || track.kind !== Track.Kind.Audio) return;
+    const audio = ui["remote-audio"];
+    track.attach(audio);
+    void applySpeaker(audio).catch(() => {
+      ui["device-status"].textContent = "The selected speaker could not be opened.";
+    });
+    applyAudioMode();
   });
-  room.on(RoomEvent.TrackUnsubscribed, (track, publication) => {
-    if (activeCall === call && publication.source === Track.Source.Microphone) {
-      track.detach(ui["remote-audio"]);
-    }
+  room.on(RoomEvent.TrackUnsubscribed, (track) => {
+    if (activeCall === call && track.kind === Track.Kind.Audio) track.detach(ui["remote-audio"]);
   });
-  room.on(RoomEvent.DataReceived, (bytes, participant, _kind, receivedTopic) => {
-    receiveData(call, bytes, participant, receivedTopic);
+  room.on(RoomEvent.DataReceived, (...args) => receiveLanguage(call, args[0], args[1], args[3]));
+  room.on(RoomEvent.ConnectionQualityChanged, (quality, participant) => {
+    if (activeCall !== call || participant !== room.localParticipant) return;
+    const labels = { excellent: "Excellent", good: "Good", poor: "Poor", lost: "Lost", unknown: "Checking" };
+    ui["connection-quality"].textContent = labels[quality] ?? "Checking";
   });
   room.on(RoomEvent.Reconnecting, () => {
-    if (activeCall === call) setStatus("Reconnecting", "pending");
+    if (activeCall !== call) return;
+    setStatus("Reconnecting", "pending");
+    ui["connection-quality"].textContent = "Reconnecting";
   });
   room.on(RoomEvent.Reconnected, () => {
     if (activeCall !== call) return;
-    updateRoomStatus();
+    updateCallStatus(call);
     void publishLanguage(call);
+    void heartbeat(call);
+  });
+  room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+    if (activeCall === call && !room.canPlaybackAudio) ui["enable-audio"].hidden = false;
   });
   room.on(RoomEvent.Disconnected, () => {
     if (activeCall === call && call.connected) {
-      void endCall("Call disconnected. You can rejoin using the same invitation.", true);
+      void endCall("This call has ended or the connection was lost.", "leave");
     }
   });
+}
+
+async function heartbeat(call) {
+  if (activeCall !== call || call.heartbeatPending || !call.membership) return;
+  call.heartbeatPending = true;
+  try {
+    const result = await roomAction("heartbeat", membershipData(call));
+    if (activeCall !== call) return;
+    if (result.status !== "open") void endCall("This call has ended.", "none");
+  } catch (error) {
+    if (activeCall === call && [403, 410].includes(error.status)) {
+      void endCall("This call has ended.", "none");
+    }
+  } finally {
+    call.heartbeatPending = false;
+  }
+}
+
+function microphoneConstraints() {
+  const device = ui["microphone-device"].value;
+  return {
+    echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+    ...(device && { deviceId: { exact: device } }),
+  };
 }
 
 function microphoneError(error) {
   if (error.name === "NotAllowedError" || error.name === "SecurityError") {
-    return "Microphone access was denied. Allow it in your browser and try again.";
+    return "Microphone access was denied. Allow it in your browser settings and try again.";
   }
-  if (error.name === "NotFoundError" || error.name === "NotReadableError") {
-    return "Your microphone is missing or already in use. Check your device and try again.";
+  if (["NotFoundError", "NotReadableError", "OverconstrainedError"].includes(error.name)) {
+    return "The selected microphone is unavailable. Choose another device and try again.";
   }
   return error.message || "Couldn’t start the call.";
 }
 
+async function setupSpeech(call, credentials) {
+  if (!call.context || !credentials) {
+    speechState(call, "Unavailable");
+    ui["audio-mode"].value = "original";
+    applyAudioMode();
+    showNotice("Speech translation is unavailable on this connection. Original voice is active.", "speech");
+    return;
+  }
+
+  const output = call.context.createMediaStreamDestination();
+  ui["translated-audio"].srcObject = output.stream;
+  try {
+    await applySpeaker(ui["translated-audio"]);
+  } catch {
+    ui["device-status"].textContent = "The selected speaker could not be opened.";
+  }
+  if (activeCall !== call) return;
+  call.speech = new SpeechClient(call.context, output, {
+    onEvent: (event) => speechEvent(call, event),
+    onState: (state) => speechState(call, state),
+    onReconnect: () => void reconnectSpeech(call),
+  });
+  applyAudioMode();
+  try {
+    await call.speech.capture(call.mic.mediaStreamTrack);
+    if (activeCall === call) call.speech.connect(credentials, settings());
+  } catch {
+    if (activeCall !== call) return;
+    call.speech.close();
+    call.speech = null;
+    speechState(call, "Unavailable");
+    ui["audio-mode"].value = "original";
+    applyAudioMode();
+    showNotice("Your browser could not capture audio for translation. Original voice is active.", "speech");
+  }
+}
+
 async function startCall() {
   if (activeCall || ui.join.disabled) return;
-  const roomId = visibleRoom ?? makeRoom();
+  stopMicrophoneTest();
+  const invite = pendingInvite;
   const call = {
-    abort: new AbortController(),
     room: new liveKit.Room(),
-    mic: null,
-    muted: false,
+    context: AudioContextClass ? new AudioContextClass() : null,
     connected: false,
+    mic: null,
+    speech: null,
+    membership: null,
     guestLanguage: null,
-    recognition: null,
-    recognitionBlocked: false,
-    recognitionTimer: null,
-    translations: Promise.resolve(),
-    speaking: false,
-    speechCount: 0,
+    captions: new Map(),
+    speechAttempts: 0,
   };
   activeCall = call;
-  notice("");
+  void call.context?.resume().catch(() => {});
+  showNotice("");
   setStatus("Connecting", "pending");
   ui["room-status"].textContent = "Connecting your microphone and call.";
   ui["caption-list"].replaceChildren();
   ui["empty-captions"].hidden = false;
   ui.consent.disabled = true;
+  ui["microphone-device"].disabled = true;
   ui.join.hidden = true;
   ui.leave.hidden = false;
   ui.leave.textContent = "Cancel";
   ui.leave.focus();
-  toggleJoin();
 
   try {
-    const mic = await liveKit.createLocalAudioTrack({
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    });
+    const mic = await liveKit.createLocalAudioTrack(microphoneConstraints());
     if (activeCall !== call) {
       mic.stop();
       return;
     }
     call.mic = mic;
-    const credentials = await post("/api/token", { room: roomId }, call.abort.signal);
+    void refreshDevices();
+    const membership = await roomAction(invite ? "join" : "create", {
+      language: ui["source-language"].value,
+      ...(invite && { invite }),
+    });
+    call.membership = membership;
+    if (activeCall !== call) {
+      void roomAction(membership.role === "host" ? "end" : "leave", membershipData(call)).catch(() => {});
+      return;
+    }
+    const credentials = await post("/api/token", membershipData(call));
     if (activeCall !== call) return;
     attachRoomEvents(call);
     await call.room.connect(credentials.url, credentials.token);
@@ -431,113 +515,339 @@ async function startCall() {
     await call.room.localParticipant.publishTrack(mic, { source: liveKit.Track.Source.Microphone });
     if (activeCall !== call) return;
     call.connected = true;
-    visibleRoom = roomId;
-    showInvite(roomId);
-    if (location.hash !== `#room=${roomId}`) history.replaceState(null, "", invitationUrl(roomId));
+    call.heartbeat = setInterval(() => void heartbeat(call), (membership.heartbeatSeconds || 20) * 1000);
+    pendingInvite = null;
+    history.replaceState(null, "", "/call");
     document.body.setAttribute("data-in-call", "");
+    ui["captions-panel"].hidden = false;
+    ui["call-details"].hidden = false;
+    ui["connection-quality"].textContent = "Checking";
+    ui["speech-status"].textContent = "Starting";
     ui.mute.hidden = false;
-    ui.leave.textContent = "End call";
-    updateRoomStatus();
+    ui.leave.textContent = membership.role === "host" ? "End call" : "Leave call";
+    setPage();
+    showInvite(call);
+    updateCallStatus(call);
     void publishLanguage(call);
-    queueRecognition(call, 0);
+    void setupSpeech(call, credentials.speech);
   } catch (error) {
-    if (activeCall === call) await endCall(microphoneError(error), true);
+    if (activeCall !== call) return;
+    const message = error.status === 410
+      ? "This invitation expired or the call has ended. Start a new call from the dashboard."
+      : microphoneError(error);
+    await endCall(message, "auto", { retainInvite: !!invite && error.status !== 410 });
   }
 }
 
-async function endCall(message = "", failed = false) {
+async function endCall(message = "", action = "auto", { retainInvite = false } = {}) {
   const call = activeCall;
   if (!call) return;
   activeCall = null;
-  document.body.removeAttribute("data-in-call");
-  document.body.removeAttribute("data-guest-present");
-  call.abort.abort();
-  stopRecognition(call);
-  window.speechSynthesis?.cancel();
+  clearInterval(call.heartbeat);
+  clearTimeout(call.speechRetry);
+  stopMicrophoneTest();
+  call.speech?.close();
   call.mic?.stop();
+  void call.context?.close().catch(() => {});
   ui["remote-audio"].srcObject = null;
+  ui["translated-audio"].srcObject = null;
+  for (const attr of ["data-in-call", "data-guest-present"]) document.body.removeAttribute(attr);
 
+  if (!retainInvite) {
+    pendingInvite = null;
+    history.replaceState(null, "", "/");
+  }
   ui.join.hidden = false;
-  ui.join.textContent = visibleRoom ? "Join call" : "Start call";
   ui.mute.hidden = true;
+  ui.mute.disabled = false;
   ui.mute.textContent = "Mute mic";
   ui.mute.setAttribute("aria-pressed", "false");
   ui.leave.hidden = true;
+  ui.consent.checked = false;
   ui.consent.disabled = false;
+  ui["microphone-device"].disabled = false;
+  ui["captions-panel"].hidden = true;
+  ui["caption-list"].replaceChildren();
+  ui["call-details"].hidden = true;
+  ui["invite-panel"].hidden = true;
+  ui["invite-link"].value = "";
+  ui["copy-status"].hidden = true;
+  ui["enable-audio"].hidden = true;
   ui["remote-person"].removeAttribute("data-active");
-  ui["room-status"].textContent = visibleRoom
-    ? "Join this room to begin the conversation."
-    : "Start a private room and send the invite link.";
+  ui["guest-name"].textContent = "Guest";
+  setPage(!!pendingInvite);
   updateLanguages();
   toggleJoin();
-  ui.join.focus();
-  setStatus(failed ? "Connection interrupted" : "Ready to connect", failed ? "error" : "idle");
-  notice(message);
+  ui.consent.focus();
+  setStatus("Ready to connect", "idle");
+  showNotice(message);
+
+  const membershipAction = action === "auto"
+    ? (call.membership?.role === "host" ? "end" : "leave") : action;
+  const request = call.membership && membershipAction !== "none"
+    ? releaseMembership(call, membershipAction, !message) : Promise.resolve();
+  await Promise.allSettled([request, call.room.disconnect()]);
+}
+
+async function releaseMembership(call, action, surfaceStatus) {
   try {
-    await call.room.disconnect();
-  } catch {
-    // Local audio has already been stopped.
+    const result = await roomAction(action, membershipData(call));
+    if (surfaceStatus && !activeCall && result.mediaCleanupPending) {
+      showNotice("The call session closed. The media connection is still being cleared.");
+    }
+  } catch (error) {
+    if (!surfaceStatus || activeCall || [403, 410].includes(error.status)) return;
+    showNotice("Your microphone is disconnected. The call service could not confirm that the room closed.");
   }
 }
 
+function stopMicrophoneTest() {
+  const test = testMicrophone;
+  testMicrophone = null;
+  if (!test) return;
+  clearTimeout(test.timer);
+  cancelAnimationFrame(test.frame);
+  test.stream?.getTracks().forEach((track) => track.stop());
+  test.source?.disconnect();
+  void test.context?.close().catch(() => {});
+  ui["microphone-level"].value = 0;
+  ui["test-microphone"].textContent = "Test microphone";
+}
+
+async function performMicrophoneTest() {
+  if (testMicrophone) {
+    stopMicrophoneTest();
+    return;
+  }
+  if (!AudioContextClass || !navigator.mediaDevices?.getUserMedia) {
+    ui["device-status"].textContent = "Microphone testing requires a supported browser and HTTPS.";
+    return;
+  }
+  ui["test-microphone"].textContent = "Stop mic test";
+  ui["device-status"].textContent = "Speak to check the signal meter.";
+  const test = { context: new AudioContextClass() };
+  testMicrophone = test;
+  void test.context.resume().catch(() => {});
+  try {
+    const track = activeCall?.mic?.mediaStreamTrack;
+    const stream = track ? new MediaStream([track])
+      : await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints() });
+    if (testMicrophone !== test) {
+      if (!track) stream.getTracks().forEach((item) => item.stop());
+      return;
+    }
+    if (!track) test.stream = stream;
+    const source = test.context.createMediaStreamSource(stream);
+    test.source = source;
+    const analyzer = test.context.createAnalyser();
+    source.connect(analyzer);
+    const samples = new Uint8Array(analyzer.fftSize);
+    const meter = () => {
+      analyzer.getByteTimeDomainData(samples);
+      let squares = 0;
+      for (const sample of samples) squares += ((sample - 128) / 128) ** 2;
+      ui["microphone-level"].value = Math.min(1, Math.sqrt(squares / samples.length) * 5);
+      test.frame = requestAnimationFrame(meter);
+    };
+    meter();
+    test.timer = setTimeout(() => {
+      stopMicrophoneTest();
+      ui["device-status"].textContent = "Microphone test complete.";
+    }, 10_000);
+    void refreshDevices();
+  } catch (error) {
+    if (testMicrophone !== test) return;
+    stopMicrophoneTest();
+    ui["device-status"].textContent = microphoneError(error);
+  }
+}
+
+async function performSpeakerTest() {
+  if (!AudioContextClass) {
+    ui["device-status"].textContent = "Audio testing is unavailable in this browser.";
+    return;
+  }
+  if (speakerTestContext) return;
+  const context = new AudioContextClass();
+  const audio = ui["speaker-test-audio"];
+  speakerTestContext = context;
+  ui["test-speaker"].disabled = true;
+  try {
+    await context.resume();
+    const output = context.createMediaStreamDestination();
+    audio.srcObject = output.stream;
+    await applySpeaker(audio);
+    const play = audio.play();
+    const start = context.currentTime;
+    const tone = context.createOscillator();
+    const volume = context.createGain();
+    tone.frequency.value = 520;
+    volume.gain.setValueAtTime(0, start);
+    volume.gain.linearRampToValueAtTime(0.16, start + 0.05);
+    volume.gain.linearRampToValueAtTime(0, start + 0.48);
+    tone.connect(volume).connect(output);
+    tone.onended = () => {
+      if (speakerTestContext !== context) return;
+      audio.srcObject = null;
+      void context.close();
+      speakerTestContext = null;
+      ui["test-speaker"].disabled = false;
+      ui["device-status"].textContent = "Speaker test complete.";
+    };
+    tone.start(start);
+    tone.stop(start + 0.5);
+    await play;
+  } catch {
+    audio.srcObject = null;
+    void context.close().catch(() => {});
+    speakerTestContext = null;
+    ui["test-speaker"].disabled = false;
+    ui["device-status"].textContent = "The selected speaker could not be played.";
+  }
+}
+
+async function performVoiceTest() {
+  const voice = voices.find(({ id }) => id === ui.voice.value)
+    ?? voices.find(({ language }) => language === activeTarget());
+  if (!voice || ui["test-voice"].disabled) return;
+  const audio = ui["voice-test-audio"];
+  const status = ui["voice-status"];
+  const button = ui["test-voice"];
+  status.hidden = false;
+  status.textContent = `Loading the ${voice.label} voice sample…`;
+  button.disabled = true;
+  const finish = (message) => {
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    button.disabled = false;
+    status.textContent = message;
+  };
+  const unavailable = () => finish("The selected voice sample could not be played.");
+  audio.onended = () => finish("Voice test complete.");
+  audio.onerror = unavailable;
+  try {
+    audio.src = `/voices/${encodeURIComponent(voice.id)}.wav`;
+    await applySpeaker(audio);
+    await audio.play();
+    if (button.disabled) status.textContent = `Playing ${voice.label}.`;
+  } catch {
+    unavailable();
+  }
+}
+
+async function refreshDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    for (const [kind, id, label] of [
+      ["audioinput", "microphone-device", "microphone"],
+      ["audiooutput", "speaker-device", "speaker"],
+    ]) {
+      const options = devices.filter((device) => device.kind === kind && device.deviceId
+        && device.deviceId !== "default")
+        .map((device, index) => ({ value: device.deviceId, label: device.label || `Device ${index + 1}` }));
+      const select = ui[id];
+      selectOptions(select, [{ value: "", label: `Default ${label}` }, ...options], select.value);
+    }
+  } catch {
+    // Default devices remain available if device enumeration fails.
+  }
+}
+
+function saveGlossary() {
+  const lines = ui.glossary.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const terms = lines.map((line) => {
+    const separator = line.indexOf("=");
+    return separator > 0
+      ? { source: line.slice(0, separator).trim(), target: line.slice(separator + 1).trim() }
+      : { source: "", target: "" };
+  });
+  const unique = new Set(terms.map(({ source }) => source.toLocaleLowerCase()));
+  if (terms.length > 20 || unique.size !== terms.length
+    || terms.some(({ source, target }) => !source || !target || source.length > 80 || target.length > 80)) {
+    ui["glossary-status"].textContent = "Use up to 20 unique source = translation pairs, up to 80 characters per term.";
+    return;
+  }
+  glossary = terms;
+  updateSpeech();
+  ui["glossary-status"].textContent = terms.length
+    ? `${terms.length} ${terms.length === 1 ? "term applied" : "terms applied"} to outgoing translations.`
+    : "Glossary cleared.";
+}
+
 ui.join.addEventListener("click", () => void startCall());
-ui.leave.addEventListener("click", () => void endCall());
+ui.leave.addEventListener("click", () => {
+  if (activeCall) void endCall("", "auto", { retainInvite: !activeCall.connected && !!pendingInvite });
+});
 ui.consent.addEventListener("change", toggleJoin);
 
 ui.mute.addEventListener("click", async () => {
   const call = activeCall;
-  if (!call?.mic || !call.connected) return;
+  if (!call?.connected) return;
   ui.mute.disabled = true;
   try {
     if (call.muted) {
       await call.mic.unmute();
       if (activeCall !== call) return;
       call.muted = false;
-      call.recognitionBlocked = false;
-      if (noticeKind === "recognition") notice("");
-      queueRecognition(call, 0);
+      call.speech?.setMuted(false);
     } else {
-      call.muted = true;
-      stopRecognition(call);
       await call.mic.mute();
+      if (activeCall !== call) return;
+      call.muted = true;
+      call.speech?.setMuted(true);
     }
-    if (activeCall !== call) return;
     ui.mute.textContent = call.muted ? "Unmute mic" : "Mute mic";
     ui.mute.setAttribute("aria-pressed", String(call.muted));
   } catch {
-    if (activeCall === call) notice("Couldn’t change the microphone state. Rejoin the call to retry.", "audio");
+    if (activeCall === call) showNotice("The microphone state could not be changed.", "audio");
   } finally {
-    ui.mute.disabled = false;
+    if (activeCall === call) ui.mute.disabled = false;
   }
 });
 
 ui["source-language"].addEventListener("change", () => {
-  if (!activeCall?.guestLanguage && ui["target-language"].value === ui["source-language"].value) {
-    const next = configuration.languages.find(({ code }) => code !== ui["source-language"].value);
-    if (next) ui["target-language"].value = next.code;
+  const source = ui["source-language"].value;
+  if (!activeCall?.guestLanguage && source === ui["target-language"].value) {
+    ui["target-language"].value = alternateLanguage(source);
   }
   updateLanguages();
-  const call = activeCall;
-  if (!call) return;
-  stopRecognition(call);
-  call.recognitionBlocked = false;
-  if (noticeKind === "recognition") notice("");
-  queueRecognition(call);
-  void publishLanguage(call);
+  updateSpeech();
+  if (activeCall) void publishLanguage(activeCall);
+});
+ui["target-language"].addEventListener("change", () => {
+  updateLanguages();
+  updateSpeech();
+});
+ui["language-mode"].addEventListener("change", () => {
+  updateLanguages();
+  updateSpeech();
+});
+ui.voice.addEventListener("change", updateSpeech);
+ui["audio-mode"].addEventListener("change", applyAudioMode);
+ui["save-glossary"].addEventListener("click", saveGlossary);
+
+ui["test-microphone"].addEventListener("click", () => void performMicrophoneTest());
+ui["test-speaker"].addEventListener("click", () => void performSpeakerTest());
+ui["test-voice"].addEventListener("click", () => void performVoiceTest());
+ui["microphone-device"].addEventListener("change", stopMicrophoneTest);
+ui["speaker-device"].addEventListener("change", () => {
+  void Promise.all([ui["remote-audio"], ui["translated-audio"]].map(applySpeaker)).catch(() => {
+    ui["device-status"].textContent = "The selected speaker could not be opened.";
+  });
+});
+navigator.mediaDevices?.addEventListener("devicechange", () => void refreshDevices());
+
+ui["enable-audio"].addEventListener("click", () => {
+  ui["enable-audio"].hidden = true;
+  void activeCall?.room.startAudio().catch(() => { ui["enable-audio"].hidden = false; });
+  void activeCall?.context?.resume().catch(() => { ui["enable-audio"].hidden = false; });
+  applyAudioMode();
 });
 
-ui["target-language"].addEventListener("change", updateLanguages);
-ui["original-audio"].addEventListener("change", () => {
-  ui["remote-audio"].muted = !ui["original-audio"].checked;
-  if (ui["original-audio"].checked) void playOriginal();
-});
-ui["translated-audio"].addEventListener("change", () => {
-  if (!ui["translated-audio"].checked && activeCall) {
-    activeCall.speechCount = 0;
-    window.speechSynthesis?.cancel();
-    finishSpeech(activeCall);
-  }
-});
 ui["copy-link"].addEventListener("click", async () => {
   const input = ui["invite-link"];
   const status = ui["copy-status"];
@@ -555,53 +865,71 @@ ui["copy-link"].addEventListener("click", async () => {
 window.addEventListener("pagehide", () => {
   const call = activeCall;
   if (!call) return;
+  activeCall = null;
+  if (call.membership) {
+    void roomAction(
+      call.membership.role === "host" ? "end" : "leave",
+      membershipData(call),
+      { keepalive: true },
+    ).catch(() => {});
+  }
+  call.speech?.close();
   call.mic?.stop();
-  call.abort.abort();
-  stopRecognition(call);
-  window.speechSynthesis?.cancel();
   void call.room.disconnect().catch(() => {});
 });
 
-if (visibleRoom) {
-  ui.join.textContent = "Join call";
-  ui["room-status"].textContent = "You’ve been invited. Set your language and join the call.";
+async function checkInvitation() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const invite = hash.get("invite");
+  const invitationRoute = location.pathname === "/call" || hash.has("room") || invite;
+  if (!invitationRoute) return;
+  if (!invitationPattern.test(invite ?? "")) {
+    history.replaceState(null, "", "/");
+    showNotice("This invitation is invalid or has expired. Start a new call from the dashboard.");
+    return;
+  }
+  try {
+    await roomAction("check", { invite });
+    pendingInvite = invite;
+    setPage(true);
+  } catch (error) {
+    history.replaceState(null, "", "/");
+    showNotice([404, 410].includes(error.status)
+      ? "This invitation expired or the call has ended. Start a new call from the dashboard."
+      : "Couldn’t verify this invitation. Open it again when the call service is available.");
+  }
 }
-showInvite(visibleRoom);
 
-if (!SpeechRecognition) {
-  ui["speech-support"].textContent = "This browser can join calls and receive captions. Use desktop Chrome or Edge to send translated captions.";
-}
-if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-  ui["translated-audio"].disabled = true;
-  ui["translated-audio"].checked = false;
-}
+await checkInvitation();
 
 try {
-  const response = await fetch("/api/config", { cache: "no-store" });
+  const response = await fetch("/api/config", { cache: "no-store", signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw new Error("Call configuration is unavailable.");
   const data = await response.json();
   if (!Array.isArray(data.languages) || data.languages.length < 2) {
     throw new Error("Call languages are unavailable.");
   }
-  configuration = data;
-  languageByCode = new Map(data.languages.map((language) => [language.code, language]));
-  for (const select of [ui["source-language"], ui["target-language"]]) {
-    for (const { code, label } of data.languages) {
-      const option = document.createElement("option");
-      option.value = code;
-      option.textContent = label;
-      select.append(option);
-    }
-    select.disabled = false;
-  }
-  ui["source-language"].selectedIndex = visibleRoom ? 1 : 0;
-  ui["target-language"].selectedIndex = visibleRoom ? 0 : 1;
-  if (!window.isSecureContext) notice("Calls require HTTPS or localhost.");
-  else if (!liveKit) notice("The call library failed to load. Refresh the page to retry.");
-  else if (configuration.liveKitReady === false) notice("The call service is unavailable. This deployment requires LiveKit credentials.");
+  config = data;
+  languages = new Map(data.languages.map((language) => [language.code, language]));
+  if (Array.isArray(data.voices)) voices = data.voices;
+  const options = data.languages.map(({ code, label }) => ({ value: code, label }));
+  selectOptions(ui["source-language"], options, pendingInvite ? "es" : "en");
+  selectOptions(ui["target-language"], options, alternateLanguage(ui["source-language"].value));
+  ui["source-language"].disabled = false;
   updateLanguages();
   toggleJoin();
+  if (!window.isSecureContext) showNotice("Calls require HTTPS or localhost.");
+  else if (!liveKit) showNotice("The call library could not load. Refresh and try again.");
+  else if (config.liveKitReady === false) showNotice("The call service is unavailable in this deployment.");
+  else if (config.speechReady === false && !noticeKind && ui.notice.hidden) {
+    showNotice("Speech translation is unavailable in this deployment. Original-voice calls are available.", "speech");
+  }
+  if (typeof ui["remote-audio"].setSinkId !== "function") {
+    ui["speaker-device"].disabled = true;
+    ui["device-status"].textContent = "Speaker selection uses your system settings on this browser.";
+  }
+  void refreshDevices();
 } catch (error) {
   setStatus("Service unavailable", "error");
-  notice(error.message);
+  showNotice(error.message);
 }

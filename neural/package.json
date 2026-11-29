@@ -1,0 +1,17 @@
+{
+  "name": "pcgh-voicebridge-neural",
+  "version": "2.0.0",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --import ./worker-compat.mjs server.mjs"
+  },
+  "dependencies": {
+    "@browsermt/bergamot-translator": "0.4.9",
+    "@langle/mt-en-es": "2026.1125.0",
+    "@langle/mt-es-en": "2026.1125.0"
+  }
+}
