@@ -19,3 +19,27 @@ These values exclude real Azure processing, WAN latency and Vercel cold starts. 
 ## Hosted comparison
 
 Repeat the browser suite with a real provider and collect cold and warm runs separately. Record original RTP one-way latency on synchronized endpoints if available. Compare the current function region with a Frankfurt preview only if the existing plan exposes that region; leave production defaults unchanged until two-device results from Nigeria are available. A closer region may cut round trips to Azure Europe and Supabase but may increase browser RTT; the local run cannot determine that tradeoff. Keep one Azure pipeline pending confirmation of the actual resource's F0 concurrency and allowances.
+
+## Matched loopback baseline
+
+Commit `4453deb` ran through the same eight-utterance Chromium harness with the injected provider and real LiveKit. Both revisions passed all four directions in this setup.
+
+| Peer event | Baseline onset p50 / p95 | V2.1 onset p50 / p95 | Baseline end p50 / p95 | V2.1 end p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Original caption | 2864 / 2939 ms | 2793 / 2847 ms | 378 / 410 ms | 296 / 318 ms |
+| Translated caption | 2865 / 2941 ms | 2794 / 2850 ms | 379 / 412 ms | 302 / 321 ms |
+| First PCM scheduled | 2930 / 3003 ms | 2856 / 2911 ms | 442 / 474 ms | 363 / 382 ms |
+
+The local results estimate endpointing and transport only. An onset-to-audio goal shorter than the input phrase requires recognition or speech translation before the phrase ends; forwarding earlier TTS chunks alone cannot reach it.
+
+The application limit remains one active Azure pipeline, 14,400 reserved audio seconds and 400,000 reserved synthesis characters per UTC month. It does not account for other applications sharing the resource or establish the Azure F0 quota.
+
+## Real local-provider fallback
+
+The latest UI and browser harness also passed all four pairs using local Whisper Base, Bergamot and Kokoro with real LiveKit and spoken WAV input (four samples). This is an independent fallback-engine result.
+
+| Peer event | Onset p50 / p95 | Speech end p50 / p95 |
+| --- | ---: | ---: |
+| Original caption | 3505 / 3895 ms | 1013 / 1366 ms |
+| Translated caption | 3505 / 3895 ms | 1013 / 1366 ms |
+| First translated PCM scheduled | 6230 / 7039 ms | 3738 / 4510 ms |

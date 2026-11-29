@@ -36,3 +36,9 @@
 - Updated `azure-speech.mjs` and `server.mjs` to relay incremental synthesis PCM and stop provider processing on disconnect. Kept the room, Origin and shared budget checks. No migration or infrastructure changes.
 - Expanded Chromium and API regressions. All four role/language pairs passed with real LiveKit and injected speech. The guest led the test and the listener microphone was muted. Twelve API tests and build passed. See LATENCY_BENCHMARKS.md for local-only p50/p95.
 - Next: deploy an isolated V2 preview of the latest commit using existing settings. Capture guest and host diagnostic snapshots at the point of failure, run real Azure under the existing F0 resource, and compare same-region/cold/warm numbers before promotion. Public preview and Azure control-plane access remain blocked from this task.
+
+## V2.1 benchmark and fallback verification
+
+- Media checkpoint: `16caddb`. Updated the benchmark and test reports and added an optional browser check for original-audio fallback on a controlled Azure HTTP 503.
+- Matched eight-utterance baseline and V2.1 transport runs passed all four pairs. The local live Whisper/Bergamot/Kokoro worker and a separate 503 fallback run also passed. No paid infrastructure was activated.
+- Preview, Vercel API, and Azure regional requests still returned proxy 403. Task-shell Azure and Vercel credentials were absent. The hosted reconnection cause, live Azure latency, F0 limits, mobile playback on actual devices and new preview remain unverified. Next action is the preview workflow in RESUME_TASK.md.

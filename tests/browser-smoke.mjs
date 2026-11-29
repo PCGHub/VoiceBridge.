@@ -275,6 +275,17 @@ try {
   await guest.locator('#diagnostic-values').getByText('Published', { exact: true }).waitFor();
   await guest.locator('#diagnostic-values').getByText('Subscribed', { exact: true }).waitFor();
 
+  if (process.env.VOICEBRIDGE_TEST_AZURE_FALLBACK === '1') {
+    stage = 'recovering original voice after Azure HTTP failure';
+    await guest.route('**/api/azure', route => route.fulfill({
+      status: 503, contentType: 'application/json', body: '{"error":"Controlled outage"}',
+    }), { times: 1 });
+    await guest.evaluate(() => window.voiceBridgeTest.play('en'));
+    await guest.waitForFunction(() => document.getElementById('audio-mode').value === 'original');
+    await guest.waitForFunction(() => !document.getElementById('remote-audio').muted);
+    await Promise.all([host, guest].map(waitForLiveMedia));
+  }
+
   stage = 'mute and unmute';
   await host.locator('#mute').click();
   await host.locator('#mute[aria-pressed="true"]').waitFor();
