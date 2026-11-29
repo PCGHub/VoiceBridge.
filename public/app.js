@@ -337,6 +337,65 @@ async function applySpeaker(audio) {
   }
 }
 
+function reconcileAudio(call, excluded) {
+  if (activeCall !== call) return;
+  const remote = [...call.room.remoteParticipants.values()]
+    .flatMap(participant => [...participant.audioTrackPublications.values()])
+    .find(publication => publication.isSubscribed && publication.track && publication.track !== excluded)?.track;
+  if (remote && remote !== call.remoteTrack) {
+    const audio = ui["remote-audio"];
+    call.remoteTrack?.detach(audio);
+    remote.attach(audio);
+    call.remoteTrack = remote;
+    void applySpeaker(audio).catch(() => {
+      ui["device-status"].textContent = "The selected speaker could not be opened.";
+    });
+  }
+  applyAudioMode();
+}
+
+function showMediaUnlock(call) {
+  if (activeCall === call && (call.context?.state === "suspended"
+    || call.context?.state === "interrupted" || !call.room.canPlaybackAudio)) {
+    ui["enable-audio"].hidden = false;
+  }
+}
+
+function updateDiagnostics(call) {
+  if (activeCall !== call || !ui.diagnostics.open) return;
+  const mic = call.mic?.mediaStreamTrack;
+  const published = [...call.room.localParticipant.audioTrackPublications.values()].some(item => item.track === call.mic);
+  const stats = call.speech?.diagnostics ?? {};
+  const rows = {
+    Role: call.membership?.role ?? "Joining",
+    "Microphone permission": mic ? "Granted" : "Pending",
+    "Microphone track": mic ? (call.muted ? "Muted" : mic.readyState) : "Unavailable",
+    "Microphone activity": call.muted ? "Muted" : stats.microphoneAt && performance.now() - stats.microphoneAt < 1200 ? "Voice detected" : "Quiet / waiting",
+    "Local publication": published ? "Published" : "Pending",
+    "Remote subscription": call.remoteTrack ? "Subscribed" : "Waiting",
+    "Original playback": ui["remote-audio"].muted ? "Disabled by mode" : ui["remote-audio"].paused ? "Waiting" : "Playing",
+    "AudioContext": call.context?.state ?? "Unavailable",
+    LiveKit: call.room.state,
+    "Speech engine": ui["speech-status"].textContent,
+    "Detected source": stats.detected ?? "—",
+    Target: activeTarget() || "—",
+    "Azure request": stats.request ?? "—",
+    "Recognition after speech end": stats.recognition ?? "—",
+    "Translation after speech end": stats.translation ?? "—",
+    "Peer caption to first audio scheduled": stats.audio ?? "—",
+    "Last error code": stats.error ?? "—",
+    Reconnects: call.reconnects ?? 0,
+  };
+  const elements = Object.entries(rows).flatMap(([key, value]) => {
+    const label = document.createElement("dt");
+    const detail = document.createElement("dd");
+    label.textContent = key;
+    detail.textContent = String(value);
+    return [label, detail];
+  });
+  ui["diagnostic-values"].replaceChildren(...elements);
+}
+
 function attachRoomEvents(call) {
   const { RoomEvent, Track } = liveKit;
   const room = call.room;
@@ -354,16 +413,13 @@ function attachRoomEvents(call) {
     if (call.membership.role === "guest") void heartbeat(call);
   });
   room.on(RoomEvent.TrackSubscribed, (track) => {
-    if (activeCall !== call || track.kind !== Track.Kind.Audio) return;
-    const audio = ui["remote-audio"];
-    track.attach(audio);
-    void applySpeaker(audio).catch(() => {
-      ui["device-status"].textContent = "The selected speaker could not be opened.";
-    });
-    applyAudioMode();
+    if (activeCall === call && track.kind === Track.Kind.Audio) reconcileAudio(call);
   });
   room.on(RoomEvent.TrackUnsubscribed, (track) => {
-    if (activeCall === call && track.kind === Track.Kind.Audio) track.detach(ui["remote-audio"]);
+    if (activeCall !== call || track !== call.remoteTrack) return;
+    track.detach(ui["remote-audio"]);
+    call.remoteTrack = null;
+    reconcileAudio(call, track);
   });
   room.on(RoomEvent.DataReceived, (bytes, participant, _kind, receivedTopic) => {
     if (activeCall !== call || !participant) return;
@@ -377,13 +433,17 @@ function attachRoomEvents(call) {
   });
   room.on(RoomEvent.Reconnecting, () => {
     if (activeCall !== call) return;
+    call.reconnects = (call.reconnects || 0) + 1;
     call.speech?.cancelInput?.();
     setStatus("Reconnecting", "pending");
     ui["connection-quality"].textContent = "Reconnecting";
   });
   room.on(RoomEvent.Reconnected, () => {
     if (activeCall !== call) return;
+    reconcileAudio(call);
+    showMediaUnlock(call);
     updateCallStatus(call);
+    ui["connection-quality"].textContent = "Checking";
     void publishLanguage(call);
     void heartbeat(call);
   });
@@ -498,7 +558,9 @@ async function startCall() {
     speechAttempts: 0,
   };
   activeCall = call;
-  void call.context?.resume().catch(() => {});
+  void call.context?.resume().catch(() => showMediaUnlock(call));
+  call.context?.addEventListener("statechange", () => showMediaUnlock(call));
+  void call.room.startAudio().catch(() => showMediaUnlock(call));
   showNotice("");
   setStatus("Connecting", "pending");
   ui["room-status"].textContent = "Connecting your microphone and call.";
@@ -539,6 +601,10 @@ async function startCall() {
     await call.room.localParticipant.publishTrack(mic, { source: liveKit.Track.Source.Microphone });
     if (activeCall !== call) return;
     call.connected = true;
+    reconcileAudio(call);
+    showMediaUnlock(call);
+    ui.diagnostics.hidden = false;
+    call.diagnosticTimer = setInterval(() => updateDiagnostics(call), 500);
     call.heartbeat = setInterval(() => void heartbeat(call), (membership.heartbeatSeconds || 20) * 1000);
     pendingInvite = null;
     history.replaceState(null, "", "/call");
@@ -568,6 +634,10 @@ async function endCall(message = "", action = "auto", { retainInvite = false } =
   if (!call) return;
   activeCall = null;
   clearInterval(call.heartbeat);
+  clearInterval(call.diagnosticTimer);
+  ui.diagnostics.open = false;
+  ui.diagnostics.hidden = true;
+  ui["diagnostic-values"].replaceChildren();
   clearTimeout(call.speechRetry);
   stopMicrophoneTest();
   call.speech?.close();

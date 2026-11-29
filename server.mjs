@@ -522,15 +522,23 @@ function createApi({
     if (lease.outcome === 'busy') throw new HttpError(429, 'Translation is busy. Take turns speaking.')
     if (lease.outcome !== 'ok') throw new HttpError(429, 'The translation allowance is exhausted. Original voice is available.')
 
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    response.once('close', abort)
     const send = (data) => {
-      if (!response.destroyed) response.write(JSON.stringify(data) + '\n')
+      if (!response.destroyed && !controller.signal.aborted) response.write(JSON.stringify(data) + '\n')
+    }
+    const sendAudio = pcm => {
+      for (let i = 0; i < pcm.length && !controller.signal.aborted; i += 8192) {
+        send({ type: 'audio', pcm: pcm.subarray(i, i + 8192).toString('base64') })
+      }
     }
     try {
       if (response.destroyed) return
       response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' })
       const result = await azureSpeech.recognize(pcm, from, to, (text) => {
         send({ type: 'partial', text, from: from === 'auto' ? undefined : from, to })
-      })
+      }, controller.signal)
       failFor((await run('token', session)).code)
       if (response.destroyed) return
       if (result?.error) send({ type: 'error', code: result.error })
@@ -543,13 +551,10 @@ function createApi({
       const translation = result.source === to ? result.text : result.translation
       send({ type: 'translated', text: result.text, from: result.source, to, translation })
       if (!response.destroyed && result.source !== to) {
-        const audioResult = await azureSpeech.synthesize(translation, to, voice)
+        const audioResult = await azureSpeech.synthesize(translation, to, voice, sendAudio, controller.signal)
         failFor((await run('token', session)).code)
-        if (audioResult.pcm) {
-          for (let i = 0; i < audioResult.pcm.length && !response.destroyed; i += 8192) {
-            send({ type: 'audio', pcm: audioResult.pcm.subarray(i, i + 8192).toString('base64') })
-          }
-        } else send({ type: 'error', code: audioResult.error })
+        if (audioResult.pcm) sendAudio(audioResult.pcm)
+        if (audioResult.error) send({ type: 'error', code: audioResult.error })
       }
       response.end()
     } catch (error) {
@@ -561,6 +566,7 @@ function createApi({
       send({ type: 'error', code: 'unavailable' })
       response.end()
     } finally {
+      response.off('close', abort)
       try { await lease.release() } catch { /* the durable lease expires safely */ }
     }
   })

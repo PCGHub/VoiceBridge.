@@ -70,6 +70,10 @@
             <span>Connection <strong id="connection-quality">Checking</strong></span>
             <span>Translation <strong id="speech-status">Starting</strong></span>
           </div>
+          <details id="diagnostics" class="call-diagnostics" hidden>
+            <summary>Technical diagnostics</summary>
+            <dl id="diagnostic-values"></dl>
+          </details>
         </section>
 
         <section class="transcript-panel" id="captions-panel" aria-labelledby="captions-heading" hidden>
@@ -114,7 +118,7 @@
                 <select id="source-language" disabled></select>
               </div>
               <div class="field">
-                <label for="target-language">Guest language</label>
+                <label for="target-language">Partner language</label>
                 <select id="target-language" disabled></select>
               </div>
             </div>
@@ -131,11 +135,11 @@
                 <select id="audio-mode">
                   <option value="translated">Translated voice</option>
                   <option value="original">Original voice</option>
-                  <option value="both">Both voices</option>
+                  <option value="both" selected>Both voices</option>
                 </select>
               </div>
               <div class="field">
-                <label for="voice">Voice for guest</label>
+                <label for="voice">Voice for partner</label>
                 <select id="voice"><option value="">Default voice</option></select>
               </div>
             </div>

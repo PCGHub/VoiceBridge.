@@ -28,10 +28,10 @@ const pages = [];
 const errors = [];
 let stage = 'opening browsers';
 
-async function setUp(page, name, fixture) {
+async function setUp(page, name) {
   pages.push([name, page]);
   page.on('pageerror', error => errors.push(`${name}: ${error.message}`));
-  await page.addInitScript(encodedFixture => {
+  await page.addInitScript(encodedFixtures => {
     // Feed the app a controlled, real spoken waveform while retaining the complete
     // browser capture, LiveKit, server inference and playback paths downstream.
     const media = navigator.mediaDevices;
@@ -43,10 +43,12 @@ async function setUp(page, name, fixture) {
       const context = new AudioContext();
       await context.resume();
       const destination = context.createMediaStreamDestination();
-      const bytes = Uint8Array.from(atob(encodedFixture), char => char.charCodeAt(0));
-      const buffer = await context.decodeAudioData(bytes.buffer);
+      const buffers = await Promise.all(encodedFixtures.map(encoded => {
+        const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+        return context.decodeAudioData(bytes.buffer);
+      }));
       for (const track of deviceStream.getTracks()) track.stop();
-      input = { context, destination, buffer };
+      input = { context, destination, buffers };
       return destination.stream;
     };
 
@@ -87,15 +89,19 @@ async function setUp(page, name, fixture) {
     });
 
     window.voiceBridgeTest = {
-      play() {
+      play(language) {
         if (!input) throw new Error('Call microphone is not ready');
-        const { context, destination, buffer } = input;
+        const { context, destination, buffers } = input;
+        const buffer = buffers[language === 'es' ? 1 : 0];
+        const data = buffer.getChannelData(0);
+        const first = data.findIndex(sample => Math.abs(sample) > 0.02);
+        const last = data.findLastIndex(sample => Math.abs(sample) > 0.02);
         const source = context.createBufferSource();
         source.buffer = buffer;
         source.connect(destination);
         const beganAt = timestamp();
         source.start();
-        return { beganAt, endedAt: beganAt + buffer.duration * 1000 };
+        return { beganAt: beganAt + Math.max(0, first) * 1000 / buffer.sampleRate, endedAt: beganAt + Math.max(last, 0) * 1000 / buffer.sampleRate };
       },
       async stats() {
         const reports = await Promise.all(peers.filter(peer => peer.connectionState === 'connected')
@@ -115,7 +121,7 @@ async function setUp(page, name, fixture) {
         };
       },
     };
-  }, fixture);
+  }, fixtures);
 }
 
 async function waitForLiveMedia(page) {
@@ -135,14 +141,16 @@ function waitForRoomAction(page, action) {
   });
 }
 
-async function playAndMeasure({ sender, receiver, direction, original, translation, samples }) {
+async function playAndMeasure({ sender, receiver, direction, language, original, translation, samples }) {
   stage = `recognition and translated captions (${direction})`;
-  const utterance = await sender.evaluate(() => window.voiceBridgeTest.play());
+  const utterance = await sender.evaluate(code => window.voiceBridgeTest.play(code), language);
   const matched = await receiver.waitForFunction(({ source, flags, after }) =>
     window.voiceBridgeTest.captionAfter(source, flags, after),
   { source: translation.source, flags: translation.flags, after: utterance.beganAt }, { timeout: 25000 });
   const captionAt = await matched.jsonValue();
-  await receiver.locator('#caption-list').getByText(original).last().waitFor();
+  const originalAt = await (await receiver.waitForFunction(({ source, flags, after }) =>
+    window.voiceBridgeTest.captionAfter(source, flags, after),
+  { source: original.source, flags: original.flags, after: utterance.beganAt })).jsonValue();
   stage = `translated PCM output (${direction})`;
   const ready = await receiver.waitForFunction(after => window.voiceBridgeTest.playbackAfter(after),
     utterance.beganAt, { timeout: 25000 });
@@ -153,7 +161,14 @@ async function playAndMeasure({ sender, receiver, direction, original, translati
   });
   const captionsMs = Math.round(captionAt - utterance.endedAt);
   const audioMs = Math.round(playback.beganAt - utterance.endedAt);
-  samples.push({ direction, captionsMs, audioMs });
+  samples.push({ direction,
+    originalOnsetMs: Math.round(originalAt - utterance.beganAt),
+    originalEndMs: Math.round(originalAt - utterance.endedAt),
+    translatedOnsetMs: Math.round(captionAt - utterance.beganAt),
+    translatedEndMs: captionsMs,
+    audioOnsetMs: Math.round(playback.beganAt - utterance.beganAt),
+    audioEndMs: audioMs,
+  });
   // Give the peer's final translated audio chunk time to play before their turn.
   await receiver.waitForFunction(after => {
     const current = window.voiceBridgeTest.playbackAfter(after);
@@ -179,8 +194,8 @@ try {
 
   const host = await hostContext.newPage();
   const guest = await guestContext.newPage();
-  await setUp(host, 'host', fixtures[0]);
-  await setUp(guest, 'guest', fixtures[1]);
+  await setUp(host, 'host');
+  await setUp(guest, 'guest');
 
   await host.goto(base);
   await host.locator('#source-language option').first().waitFor({ state: 'attached' });
@@ -222,7 +237,7 @@ try {
 
   stage = 'rejecting a third participant';
   const third = await guestContext.newPage();
-  await setUp(third, 'third', fixtures[1]);
+  await setUp(third, 'third');
   await third.goto(invite);
   await third.locator('#consent').check();
   const fullRoom = waitForRoomAction(third, 'join');
@@ -231,15 +246,34 @@ try {
   await third.close();
 
   const samples = [];
-  const directions = [
-    { sender: host, receiver: guest, direction: 'en→es manual recognition', original: /good morning/i, translation: /buenos días/i },
-    { sender: guest, receiver: host, direction: 'es→en language detection', original: /buenos días/i, translation: /good morning/i },
-  ];
+  const measure = async (sender, receiver, role, language) => {
+    const english = language === 'en';
+    await receiver.locator('#mute[aria-pressed="false"]').click();
+    await receiver.locator('#mute[aria-pressed="true"]').waitFor();
+    await playAndMeasure({ sender, receiver, language, direction: `${role} ${language}→${english ? 'es' : 'en'}`,
+      original: english ? /good morning/i : /buenos días/i,
+      translation: english ? /buenos días/i : /good morning/i, samples });
+    assert.equal(await receiver.locator('#remote-audio').evaluate(el => el.muted), false);
+    await receiver.locator('#mute').click();
+    await receiver.locator('#mute[aria-pressed="false"]').waitFor();
+  };
   const runs = Number(process.env.VOICEBRIDGE_SPEECH_RUNS || 2);
   assert.ok(Number.isInteger(runs) && runs > 0 && runs <= 10);
   for (let index = 0; index < runs; index++) {
-    for (const direction of directions) await playAndMeasure({ ...direction, samples });
+    await measure(guest, host, 'guest', 'es');
+    await measure(host, guest, 'host', 'en');
   }
+  await host.locator('#source-language').selectOption('es');
+  await guest.locator('#source-language').selectOption('en');
+  await host.waitForFunction(() => document.getElementById('target-language').value === 'en');
+  await guest.waitForFunction(() => document.getElementById('target-language').value === 'es');
+  for (let index = 0; index < runs; index++) {
+    await measure(host, guest, 'host', 'es');
+    await measure(guest, host, 'guest', 'en');
+  }
+  await guest.locator('#diagnostics summary').click();
+  await guest.locator('#diagnostic-values').getByText('Published', { exact: true }).waitFor();
+  await guest.locator('#diagnostic-values').getByText('Subscribed', { exact: true }).waitFor();
 
   stage = 'mute and unmute';
   await host.locator('#mute').click();
@@ -280,7 +314,7 @@ try {
   await host.locator('#leave').click();
   assert.ok((await termination).ok());
   const ended = await guestContext.newPage();
-  await setUp(ended, 'ended', fixtures[1]);
+  await setUp(ended, 'ended');
   const closedRoom = waitForRoomAction(ended, 'check');
   await ended.goto(invite);
   assert.equal((await closedRoom).status(), 410, 'an ended invitation cannot be reused');
@@ -288,7 +322,13 @@ try {
 
   assert.deepEqual(errors, []);
   console.table(samples);
-  console.log('Latency is milliseconds from the end of the input waveform to peer caption rendering and the first scheduled non-silent translated audio chunk.');
+  for (const metric of Object.keys(samples[0]).slice(1)) {
+    const values = samples.map(sample => sample[metric]).sort((a, b) => a - b);
+    const middle = Math.floor(values.length / 2);
+    const p50 = values.length % 2 ? values[middle] : Math.round((values[middle - 1] + values[middle]) / 2);
+    console.log(`${metric}: p50=${p50} ms p95=${values[Math.ceil(values.length * .95) - 1]} ms (n=${values.length})`);
+  }
+  console.log('Times use the first and last fixture samples above the activity threshold. PCM times record scheduled playback.');
   console.log('PASS two-way LiveKit RTP and speech transport, mobile viewport, invitation clipboard, consent, capacity, mute, reconnect, single-use admission, departed-session rejection, and room end.');
 } catch (error) {
   console.error(`Browser test failed while ${stage}.`);

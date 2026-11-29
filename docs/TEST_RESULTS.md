@@ -14,3 +14,9 @@ The owner confirmed original audio, invitation joining and device controls on tw
 - Local PostgreSQL verified the single-use wrapper denied previous-invite check and join for the new app and preserved old-app behavior for rollback. The service role could not directly call the previous RPC.
 - Eleven final Node tests, the production build, and `npm audit --omit=dev` passed. The audit reported 0 vulnerabilities.
 - Production URL and Vercel API requests received proxy CONNECT 403. Azure regional STT and Microsoft Learn requests also returned 403. The shell had no Azure or Vercel credentials. Hosted tests, real provider quotas and latency, and Edge/Firefox/Safari/Android/iPhone Azure compatibility remain unverified.
+
+## V2.1 regression
+
+- Twelve Node tests and the production build passed. The new HTTP test received first PCM before synthesis finished, rejected an overlapping request, and released the lease after abort.
+- Two Chromium contexts passed all four role/language combinations, guest first and then alternating, with the listening microphone muted. The run covered actual LiveKit RTP and transport, diagnostics publication/subscription, mobile viewport, simulated signaling reconnect, invite replay, capacity and termination.
+- Speech results and tone were injected. Real Azure, deployed guest audio recovery, Edge, Firefox, native Safari/Android/iPhone, official F0 limits and regional performance are pending. No production deployment or paid services were activated.

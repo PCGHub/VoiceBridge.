@@ -183,3 +183,8 @@ body:not([data-in-call]) .call-stage { min-height: 220px; }
 @media (max-width: 340px) {
   .field-pair { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+.call-diagnostics { margin-top: 1rem; }
+.call-diagnostics summary { cursor: pointer; }
+.call-diagnostics dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .3rem 1rem; font-size: .8rem; }
+.call-diagnostics dt, .call-diagnostics dd { margin: 0; overflow-wrap: anywhere; }

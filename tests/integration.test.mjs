@@ -301,3 +301,57 @@ test('Azure utterance endpoint authenticates room membership and reserves quota 
   assert.equal((await post('/api/azure', input)).status, 410);
   assert.equal(calls.length, 2);
 });
+
+test('Azure streams first PCM before synthesis completes and releases the slot on disconnect', { timeout: 5000 }, async t => {
+  let reserved = false;
+  let synthesisCancelled = false;
+  let released;
+  const release = new Promise(resolve => { released = resolve; });
+  const { base, post } = await startApp(t, {
+    azureSpeech: {
+      async recognize() { return { source: 'en', text: 'Hello', translation: 'Hola' }; },
+      async synthesize(_text, _to, _voice, audio, signal) {
+        audio(Buffer.alloc(2048, 1));
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        synthesisCancelled = true;
+        return {};
+      },
+    },
+    speechBudget: {
+      async run(_id, seconds) {
+        if (!seconds) {
+          reserved = false;
+          released();
+          return 'ok';
+        }
+        if (reserved) return 'busy';
+        reserved = true;
+        return 'ok';
+      },
+    },
+  });
+  const { room, session } = await createRoom(post);
+  const guest = await createRoom(post);
+  const input = { room, session, from: 'en', to: 'es', audio: Buffer.alloc(3200).toString('base64') };
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const response = await fetch(base + '/api/azure', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base },
+    signal: controller.signal,
+    body: JSON.stringify(input),
+  });
+  const reader = response.body.getReader();
+  let output = '';
+  while (!output.includes('"type":"audio"')) {
+    const { done, value } = await reader.read();
+    assert.equal(done, false);
+    output += Buffer.from(value).toString();
+  }
+  assert.equal(synthesisCancelled, false);
+  assert.equal((await post('/api/azure', { ...input, room: guest.room, session: guest.session })).status, 429);
+  controller.abort();
+  await release;
+  assert.equal(synthesisCancelled, true);
+  assert.equal(reserved, false);
+});

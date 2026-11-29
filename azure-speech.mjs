@@ -17,17 +17,21 @@ export class SpeechProviderError extends Error {
   }
 }
 
-function withDeadline(launch, close) {
+function withDeadline(launch, close, signal) {
   return new Promise((resolve, reject) => {
     let settled = false
     const finish = (callback, value) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
       try { close() } catch { /* SDK cleanup is best effort */ }
       callback(value)
     }
+    const abort = () => finish(reject, new SpeechProviderError('cancelled'))
     const timer = setTimeout(() => finish(reject, new SpeechProviderError('unavailable')), 8000)
+    if (signal?.aborted) return abort()
+    signal?.addEventListener('abort', abort, { once: true })
     try {
       launch(value => finish(resolve, value), () => finish(reject, new SpeechProviderError('unavailable')))
     } catch {
@@ -44,7 +48,7 @@ export function createAzureSpeech({
   // Regional SDK routing covers standard Speech resources. Never send the subscription
   // key to a user-supplied URL or return it from a browser endpoint.
   return {
-    recognize(pcm, from, to, onPartial) {
+    recognize(pcm, from, to, onPartial, signal) {
       const config = sdk.SpeechTranslationConfig.fromSubscription(key, region)
       config.speechRecognitionLanguage = locales[from] || locales.en
       config.addTargetLanguage(to)
@@ -56,7 +60,7 @@ export function createAzureSpeech({
       let lastPartial = 0
       recognizer.recognizing = (_sender, { result }) => {
         const text = result.text?.trim().slice(0, maxSpeechText)
-        if (text && Date.now() - lastPartial >= 250) {
+        if (text && !signal?.aborted && Date.now() - lastPartial >= 250) {
           lastPartial = Date.now()
           onPartial?.(text)
         }
@@ -78,14 +82,23 @@ export function createAzureSpeech({
         }, fail)
         audio.write(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength))
         audio.close()
-      }, () => { try { recognizer.close() } finally { audio.close(); source.close?.() } })
+      }, () => { try { recognizer.close() } finally { audio.close(); source.close?.() } }, signal)
     },
-    async synthesize(text, to, voice) {
+    async synthesize(text, to, voice, onAudio, signal) {
       const config = sdk.SpeechConfig.fromSubscription(key, region)
       config.speechSynthesisVoiceName = azureVoices.find(item => item.id === voice && item.language === to)?.id
         || azureVoices.find(item => item.language === to).id
       config.speechSynthesisOutputFormat = sdk.SpeechSynthesisOutputFormat.Raw24Khz16BitMonoPcm
       const synthesizer = new sdk.SpeechSynthesizer(config, null)
+      let streamed = 0
+      synthesizer.synthesizing = (_sender, { result }) => {
+        if (signal?.aborted || !result.audioData?.byteLength || !onAudio) return
+        const available = Math.min(result.audioData.byteLength, 576_000 - streamed) & ~1
+        if (available > 0) {
+          streamed += available
+          onAudio(Buffer.from(result.audioData).subarray(0, available))
+        }
+      }
       return withDeadline((done, fail) => {
         synthesizer.speakTextAsync(text, result => {
           if (result.reason !== sdk.ResultReason.SynthesizingAudioCompleted) {
@@ -93,9 +106,10 @@ export function createAzureSpeech({
             return done({ error: details.ErrorCode === sdk.CancellationErrorCode.TooManyRequests ? 'quota' : 'unavailable' })
           }
           const pcm = Buffer.from(result.audioData)
+          if (streamed) return done({})
           done(pcm.length > 0 && pcm.length <= 576_000 ? { pcm } : { error: 'unavailable' })
         }, fail)
-      }, () => synthesizer.close())
+      }, () => synthesizer.close(), signal)
     },
   }
 }

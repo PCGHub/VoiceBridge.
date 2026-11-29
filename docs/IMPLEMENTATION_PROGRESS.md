@@ -28,3 +28,11 @@
 - Starting at `4453deb`. Owner verified host English → guest Spanish in around 2–3 seconds; guest audio, captions and translated speech failed, with repeated guest reconnection.
 - Read prior progress, recovery and test documents. Owner confirms both migrations and preview environment setup are already complete. Preview probe returned proxy CONNECT 403, so browser telemetry and hosted logs are unavailable here.
 - Next: isolate call transport symptoms from speech processing, preserve the Azure quota guard, add diagnostics, then exercise both speaker roles independently.
+
+## V2.1 media and latency checkpoint
+
+- Investigation checkpoint: `e00fb78`. Confirmed code-level blockers: translated-only was the default, AudioContext interruption did not directly expose the recovery control, and Azure capture explicitly discards frames while translated audio is scheduled. The remote guest reconnection cause remains unverified without hosted diagnostics.
+- Updated `public/app.js`, `public/index.html`, `public/styles.css`, and `public/azure-client.js` for original-audio continuity, subscription reattachment, gesture recovery, adaptive segmentation, visible busy/turn-taking status, and non-sensitive diagnostics.
+- Updated `azure-speech.mjs` and `server.mjs` to relay incremental synthesis PCM and stop provider processing on disconnect. Kept the room, Origin and shared budget checks. No migration or infrastructure changes.
+- Expanded Chromium and API regressions. All four role/language pairs passed with real LiveKit and injected speech. The guest led the test and the listener microphone was muted. Twelve API tests and build passed. See LATENCY_BENCHMARKS.md for local-only p50/p95.
+- Next: deploy an isolated V2 preview of the latest commit using existing settings. Capture guest and host diagnostic snapshots at the point of failure, run real Azure under the existing F0 resource, and compare same-region/cold/warm numbers before promotion. Public preview and Azure control-plane access remain blocked from this task.
