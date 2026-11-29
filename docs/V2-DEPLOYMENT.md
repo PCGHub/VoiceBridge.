@@ -4,7 +4,7 @@ V2 is isolated on `feature/voicebridge-v2`. Use a separate Vercel project or bra
 
 ## Local launch
 
-Use Linux, Node.js 22.13 or newer, Python 3, and Docker. Install the application and neural dependencies, then start a local LiveKit with automatic room creation disabled. The development key and secret below only apply to loopback testing.
+Use Linux, Node.js 22.13 or newer, Python 3.12, eSpeak NG, and Docker. Install the application and neural dependencies, then start a local LiveKit with automatic room creation disabled. The development key and secret below only apply to loopback testing.
 
 ```sh
 npm ci
@@ -20,7 +20,7 @@ In another shell, prepare the pinned speech models and start the application and
 ```sh
 python3 -m venv speech/.venv
 speech/.venv/bin/pip install -r speech/requirements.txt
-speech/.venv/bin/python speech/setup_models.py speech/models
+speech/.venv/bin/python speech/setup_models.py speech/models --whisper base
 
 export SPEECH_TOKEN_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('base64url')")"
 export LIVEKIT_URL=ws://127.0.0.1:7890
@@ -31,7 +31,7 @@ HOST=127.0.0.1 PORT=3101 npm start &
 
 SPEECH_AUTHORIZE_URL=http://127.0.0.1:3101/api/speech \
   SPEECH_ALLOWED_ORIGIN=http://127.0.0.1:3101 \
-  NEURAL_TRANSLATION_URL=http://127.0.0.1:8771 \
+  NEURAL_TRANSLATION_URL=http://127.0.0.1:8771 SPEECH_WHISPER_MODEL=base \
   speech/.venv/bin/python speech/server.py
 ```
 
@@ -41,7 +41,7 @@ Open the app at `http://127.0.0.1:3101` for local testing. The local Node server
 
 1. Apply [the room lifecycle migration](../supabase/migrations/202611290001_room_lifecycle.sql) to the V2 Supabase project. The RPC operates on a private schema. Only the server’s service-role key can call it.
 2. Provision LiveKit with explicit room creation. A self-host instance must set `room.auto_create: false`. Use a dedicated key and keep room creation within VoiceBridge. A hosted LiveKit project must independently pass the raw JWT replay test before strict admission can be claimed.
-3. Deploy the speech worker and Bergamot companion behind HTTPS. The worker serves WSS at `/speech`; expose `/health` for readiness. The companion is deployed with [neural/Dockerfile](../neural/Dockerfile) using `neural/` as the build context. Use a private service address where possible. Do not place model assets or audio processing in Vercel functions.
+3. Deploy the speech worker and Bergamot companion behind HTTPS. Build the worker from the repository root with `docker build -f speech/Dockerfile .`. The worker serves WSS at `/speech`; expose `/health` for readiness. The companion is deployed with [neural/Dockerfile](../neural/Dockerfile) using `neural/` as the build context. Use a private service address where possible. Do not place model assets or audio processing in Vercel functions.
 4. Import the V2 branch into Vercel. Set the server variables below and publish on a dedicated unauthenticated guest domain. Check Deployment Protection from a private browser without a Vercel session. Configure the worker with that exact origin.
 5. Schedule an authenticated `GET /api/maintenance` about once a minute to clean up expired room leases without browser traffic. Use an existing scheduler with a secret Authorization header. Confirm plan limits before enabling a paid feature. The local Node server sweeps on its own every 30 seconds.
 
@@ -64,7 +64,7 @@ Original voice uses LiveKit and translation audio uses the worker’s authentica
 
 ## Cost and compatibility
 
-No paid service is enabled by this repository. Vercel, Supabase, and LiveKit free plans may be sufficient for eligible usage. Model inference requires memory and continuous CPU availability. Test memory, cold start, platform idle timeouts, and concurrency on the chosen host. Free Render instances can sleep and their memory ceiling may be too low for the speech or neural models. Use existing capacity or seek approval before choosing a paid tier.
+No paid service is enabled by this repository. Vercel, Supabase, and LiveKit free plans may be sufficient for eligible usage. Model inference requires memory and continuous CPU availability. The tested Bergamot process used about 793 MiB RSS after warmup. Provision at least 1 GiB for it and measure worker memory, cold start, platform idle timeouts, and concurrency on the chosen host. Free Render instances can sleep and their memory ceiling may be too low for the speech or neural models. Use existing capacity or seek approval before choosing a paid tier.
 
 The web client uses WebRTC, AudioWorklet or the browser’s compatible capture fallback, and Web Audio playback. System speaker selection is available where the browser exposes output routing; mobile Safari and browsers with restricted device APIs use system routing. Use headphones if the speaker audio is audible to the microphone. Whisper language detection is most reliable on clear utterances; select a language manually for short or ambiguous speech. Translation and synthesized audio arrive in phrases, with latency affected by speech pauses, inference, and network conditions.
 
@@ -76,3 +76,14 @@ npm run build
 ```
 
 The [browser smoke test](../tests/browser-smoke.mjs) runs two callers through LiveKit and real speech inference using spoken WAV fixtures. It checks original captions, translated captions, audible-sized PCM output, reconnection, and room lifecycle. See the test file for required fixture and browser variables. For production acceptance, repeat with two devices on separate networks, real microphones and speakers, a mobile browser, and no Vercel session. Reuse a still-unexpired raw provider JWT after room closure to verify strict admission.
+
+### Measured results
+
+The final loopback Chromium run used real LiveKit RTP, Whisper Base, Bergamot, and Kokoro. Two prerecorded spoken WAV fixtures drove the microphone pipeline, with two runs per direction. The timer started at the end of the input waveform.
+
+| Direction | Peer translated captions | First non-silent PCM scheduled on the peer |
+| --- | --- | --- |
+| English to Spanish, manual recognition | 649–1,084 ms | 3,488–3,798 ms |
+| Spanish to English, automatic detection | 837–865 ms | 3,945–4,103 ms |
+
+Nine Node tests passed. Local PostgreSQL verified restricted RPC access and concurrent capacity. Strict local LiveKit rejected a still-unexpired provider token after room deletion. Firefox ESR passed an independent dashboard, microphone API, and expired-link smoke check. WebKitGTK rendered the dashboard and exposed AudioWorklet, but the available runner lacked working WebRTC. Physical devices, hosted guest access, and the full browser matrix remain to be verified.
