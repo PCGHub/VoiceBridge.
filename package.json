@@ -1,0 +1,18 @@
+{
+  "name": "pcgh-voicebridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "livekit-client": "2.25.0",
+    "livekit-server-sdk": "2.20.1"
+  }
+}

@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: pcgh-voicebridge-translator
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8766"
+      - key: TRANSLATION_API_KEY
+        generateValue: true

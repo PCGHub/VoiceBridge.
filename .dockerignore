@@ -1,0 +1,7 @@
+.git
+.github
+node_modules
+.venv
+.env
+playwright-report
+test-results

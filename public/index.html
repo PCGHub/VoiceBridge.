@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111214">
+  <title>VoiceBridge</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/livekit-client.umd.min.js" defer></script>
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>Voice<span class="brand-accent">Bridge</span></span>
+    </div>
+    <span class="header-label">PCGH</span>
+  </header>
+
+  <main>
+    <div class="page-heading">
+      <div>
+        <h1>Conversation room</h1>
+      </div>
+      <p class="connection-status" id="connection-status" data-state="idle" aria-live="polite"><span class="status-dot" aria-hidden="true"></span><span id="connection-label">Ready to connect</span></p>
+    </div>
+
+    <div class="workspace-grid">
+      <div class="primary-column">
+        <section class="call-panel" aria-labelledby="call-heading">
+          <div class="panel-title call-title">
+            <h2 id="call-heading">Voice call</h2>
+            <p id="room-status">Start a private room and send the invite link.</p>
+          </div>
+
+          <div class="call-stage">
+            <div class="person" id="local-person">
+              <div class="avatar avatar-you" aria-hidden="true"><span>Y</span></div>
+              <span class="person-name">You</span>
+              <span class="person-meta" id="local-language">English</span>
+            </div>
+            <div class="bridge-wave" aria-hidden="true">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="person" id="remote-person">
+              <div class="avatar avatar-guest" aria-hidden="true"><span>G</span></div>
+              <span class="person-name">Guest</span>
+              <span class="person-meta" id="remote-language">Awaiting guest</span>
+            </div>
+          </div>
+
+          <div class="privacy-controls" id="privacy-controls">
+            <label class="consent-row" for="consent">
+              <input type="checkbox" id="consent">
+              <span id="consent-description">Allow microphone audio to be shared with your guest. Speech recognition may send audio to your browser’s service, and transcripts are sent to the translation service.</span>
+            </label>
+            <p id="speech-support" class="settings-note">For the best speech recognition support, use desktop Chrome or Edge.</p>
+          </div>
+
+          <div class="call-actions">
+            <button class="button button-primary" id="join" type="button" aria-describedby="consent-description" disabled>Start call</button>
+            <button class="button button-secondary" id="mute" type="button" aria-pressed="false" hidden>Mute mic</button>
+            <button class="button button-leave" id="leave" type="button" hidden>End call</button>
+          </div>
+          <p class="call-notice" id="notice" role="status" hidden></p>
+        </section>
+
+        <section class="transcript-panel" aria-labelledby="captions-heading">
+          <div class="panel-title transcript-title">
+            <div>
+              <h2 id="captions-heading">Live captions</h2>
+              <p>Original and translated speech</p>
+            </div>
+            <span class="caption-mark" aria-hidden="true">CC</span>
+          </div>
+          <div class="transcript" id="transcript">
+            <p class="empty-captions" id="empty-captions">Captions will appear here as you speak.</p>
+            <ol class="caption-list" id="caption-list" aria-live="polite" aria-relevant="additions"></ol>
+          </div>
+        </section>
+      </div>
+
+      <aside class="sidebar" aria-label="Conversation settings">
+        <section class="settings-panel" aria-labelledby="translation-heading">
+          <div class="panel-title settings-title">
+            <div class="section-icon" aria-hidden="true">A<span>↔</span></div>
+            <h2 id="translation-heading">Translation</h2>
+          </div>
+          <div class="settings-body">
+            <div class="field">
+              <label for="source-language">I speak</label>
+              <select id="source-language" disabled></select>
+            </div>
+            <div class="field">
+              <label for="target-language">Guest language</label>
+              <select id="target-language" disabled></select>
+            </div>
+            <div class="audio-options">
+              <label class="toggle-row" for="translated-audio">
+                <span>Translated voice<small>Read incoming translations aloud</small></span>
+                <input type="checkbox" id="translated-audio" role="switch" checked>
+              </label>
+              <label class="toggle-row" for="original-audio">
+                <span>Original audio<small>Hear your guest’s microphone</small></span>
+                <input type="checkbox" id="original-audio" role="switch" checked>
+              </label>
+            </div>
+            <p class="settings-note">Translated voice uses a standard system voice. Personal voice cloning is unavailable.</p>
+          </div>
+        </section>
+
+        <section class="settings-panel" aria-labelledby="invite-heading">
+          <div class="panel-title settings-title">
+            <div class="section-icon" aria-hidden="true">↗</div>
+            <h2 id="invite-heading">Invitation</h2>
+          </div>
+          <div class="settings-body invite-body">
+            <p id="invite-description">Start a call to get a link for one other person.</p>
+            <label class="visually-hidden" for="invite-link">Call invitation link</label>
+            <input id="invite-link" type="text" readonly hidden>
+            <button class="button button-secondary copy-button" id="copy-link" type="button" disabled>Copy invite link</button>
+            <p id="copy-status" class="copy-status" role="status" hidden></p>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <audio id="remote-audio" autoplay playsinline></audio>
+</body>
+</html>
