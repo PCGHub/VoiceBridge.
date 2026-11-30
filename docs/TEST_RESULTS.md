@@ -24,3 +24,5 @@ The owner confirmed original audio, invitation joining and device controls on tw
 - A separately initialized current local app and real Whisper/Bergamot/Kokoro worker passed all four role/language combinations and LiveKit lifecycle checks. These results verify the local-engine fallback and are independent of Azure. An attempt to reuse the earlier local V2 server failed at module loading because it predated the Azure asset route; a fresh app instance resolved that setup issue.
 - At the baseline Git checkout, the same injected-provider harness passed all four pairs. The hosted guest failure could not be reproduced on localhost. See LATENCY_BENCHMARKS.md for the controlled before/after measurements.
 - The current Azure transport harness also passed with a controlled HTTP 503 on the guest. The guest switched to original audio and bidirectional LiveKit RTP continued.
+
+- Follow-up Chromium regression passed all four role/language pairs with actual LiveKit and injected inference. The guest diagnostics displayed positive outbound and inbound audio RTP packet counters. The suite and production build passed again.

@@ -274,6 +274,11 @@ try {
   await guest.locator('#diagnostics summary').click();
   await guest.locator('#diagnostic-values').getByText('Published', { exact: true }).waitFor();
   await guest.locator('#diagnostic-values').getByText('Subscribed', { exact: true }).waitFor();
+  await guest.waitForFunction(() =>
+    ['Audio RTP packets sent', 'Audio RTP packets received'].every(label =>
+      [...document.querySelectorAll('#diagnostic-values dt')].some(term =>
+        term.textContent === label && Number(term.nextElementSibling?.textContent) > 0)));
+
 
   if (process.env.VOICEBRIDGE_TEST_AZURE_FALLBACK === '1') {
     stage = 'recovering original voice after Azure HTTP failure';

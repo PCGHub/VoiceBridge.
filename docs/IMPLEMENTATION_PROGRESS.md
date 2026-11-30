@@ -42,3 +42,10 @@
 - Media checkpoint: `16caddb`. Updated the benchmark and test reports and added an optional browser check for original-audio fallback on a controlled Azure HTTP 503.
 - Matched eight-utterance baseline and V2.1 transport runs passed all four pairs. The local live Whisper/Bergamot/Kokoro worker and a separate 503 fallback run also passed. No paid infrastructure was activated.
 - Preview, Vercel API, and Azure regional requests still returned proxy 403. Task-shell Azure and Vercel credentials were absent. The hosted reconnection cause, live Azure latency, F0 limits, mobile playback on actual devices and new preview remain unverified. Next action is the preview workflow in RESUME_TASK.md.
+
+## Hosted diagnostics handoff
+
+- Rechecked checkpoint `9e76daf`. Vercel preview/API, regional Azure and Microsoft Learn still returned proxy 403. No connected deployment tool or task-shell credentials were available.
+- Added sent/received audio RTP counters to the collapsible diagnostics panel in `public/app.js`. The panel reads counters only while open, without exposing connection identifiers, endpoints or audio. Updated `tests/browser-smoke.mjs` to assert that both counters advance beyond zero on the guest.
+- Twelve Node tests, the production build and all four Chromium role/language cases passed using real local LiveKit and injected inference. Hosted root cause and real Azure benchmarks remain pending.
+- Next: create a public V2 preview of this commit and take two snapshots of both panels during guest-first speech, several seconds apart. See RESUME_TASK.md.

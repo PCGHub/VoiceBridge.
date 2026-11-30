@@ -361,7 +361,30 @@ function showMediaUnlock(call) {
   }
 }
 
-function updateDiagnostics(call) {
+async function readAudioRtp(track, direction, counter) {
+  try {
+    const report = await track?.getRTCStatsReport();
+    if (!report) return "—";
+    let packets;
+    report.forEach(stat => {
+      if (stat.type === direction && (stat.kind ?? stat.mediaType) === "audio" && Number.isFinite(stat[counter])) {
+        packets = (packets ?? 0) + stat[counter];
+      }
+    });
+    return packets ?? "—";
+  } catch {
+    return "—";
+  }
+}
+
+async function updateDiagnostics(call) {
+  if (activeCall !== call || !ui.diagnostics.open || call.diagnosticsPending) return;
+  call.diagnosticsPending = true;
+  const [sent, received] = await Promise.all([
+    readAudioRtp(call.mic, "outbound-rtp", "packetsSent"),
+    readAudioRtp(call.remoteTrack, "inbound-rtp", "packetsReceived"),
+  ]);
+  call.diagnosticsPending = false;
   if (activeCall !== call || !ui.diagnostics.open) return;
   const mic = call.mic?.mediaStreamTrack;
   const published = [...call.room.localParticipant.audioTrackPublications.values()].some(item => item.track === call.mic);
@@ -373,6 +396,8 @@ function updateDiagnostics(call) {
     "Microphone activity": call.muted ? "Muted" : stats.microphoneAt && performance.now() - stats.microphoneAt < 1200 ? "Voice detected" : "Quiet / waiting",
     "Local publication": published ? "Published" : "Pending",
     "Remote subscription": call.remoteTrack ? "Subscribed" : "Waiting",
+    "Audio RTP packets sent": sent,
+    "Audio RTP packets received": received,
     "Original playback": ui["remote-audio"].muted ? "Disabled by mode" : ui["remote-audio"].paused ? "Waiting" : "Playing",
     "AudioContext": call.context?.state ?? "Unavailable",
     LiveKit: call.room.state,
