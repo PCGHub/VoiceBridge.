@@ -49,3 +49,7 @@
 - Added sent/received audio RTP counters to the collapsible diagnostics panel in `public/app.js`. The panel reads counters only while open, without exposing connection identifiers, endpoints or audio. Updated `tests/browser-smoke.mjs` to assert that both counters advance beyond zero on the guest.
 - Twelve Node tests, the production build and all four Chromium role/language cases passed using real local LiveKit and injected inference. Hosted root cause and real Azure benchmarks remain pending.
 - Next: create a public V2 preview of this commit and take two snapshots of both panels during guest-first speech, several seconds apart. See RESUME_TASK.md.
+
+## V2.2 baseline
+- Branched `feature/voicebridge-v2.2` from `61b6d0b`. The owner reports guest captions reach the host while original guest audio is silent. Captions and original RTP have separate paths.
+- V2.1 couples partner spoken language to translation target and explicitly revokes the session on pagehide. The next checkpoint separates preferences, checks microphone audio before joining, and enables same-session recovery without weakening invitations.
