@@ -26,3 +26,11 @@ The owner confirmed original audio, invitation joining and device controls on tw
 - The current Azure transport harness also passed with a controlled HTTP 503 on the guest. The guest switched to original audio and bidirectional LiveKit RTP continued.
 
 - Follow-up Chromium regression passed all four role/language pairs with actual LiveKit and injected inference. The guest diagnostics displayed positive outbound and inbound audio RTP packet counters. The suite and production build passed again.
+
+## V2.2 validation
+
+- Fourteen Node tests passed, plus the Vercel build and speech worker syntax check. Added targeted checks for a five-minute lease, wrong-language PCM rejection, compressed PCM bounds and existing room isolation, replay and quota behaviour.
+- Isolated PostgreSQL ran all migrations and verified 60-minute invitation/five-minute room session for V2.2, 30-minute/75-second policy for V2.1, and preserved RPC restrictions.
+- Chromium passed all four role/language pairs over real local LiveKit with injected speech, guest-first and host-first, using listener mute, independently selectable playback modes, original fallback, reload, reconnect, replay rejection, third admission denial, and call end. A shaped guest pass covered configured packet loss and reordering. Both original RTP streams contained intelligible fixture samples by a narrow ASR-based check.
+- Firefox ESR loaded the UI and granted a headless capture track. Its headless microphone verification could not complete in this environment. Edge, native Android/iOS and Safari, hosted TURN, real Azure, and the physical-device failure remain unverified.
+- A fresh local app using the real Whisper Base/Bergamot/Kokoro worker passed the full four-pair Chromium matrix and reconnection, reload, single-use admission, and room-end checks. First synthesized PCM after speech end was 4144 ms p50 and 4291 ms p95 across four samples. This validates the local worker, with no Azure inference claims.

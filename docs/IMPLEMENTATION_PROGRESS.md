@@ -60,3 +60,9 @@
 - Updated `public/`, `rooms.mjs`, `server.mjs`, and tests. New migration `202612010001_room_recovery.sql` opts V2.2 rooms into 60-minute invitations and a five-minute heartbeat lease. V2.1 keeps its previous policy.
 - Thirteen Node tests, production build, and four Chromium speaker/recipient cases passed using actual local LiveKit and injected speech. The browser run covered silent preflight gating, distinct playback modes, simulated signal loss, same-session reload, invitation replay, and original fallback. Local PostgreSQL verified both lease policies and ACLs.
 - Next: validate shaped-network transport and publish a recovery bundle. Hosted deployment still needs GitHub write access and a connected Vercel project.
+
+## V2.2 network checkpoint
+
+- Media checkpoint `f95a45f`. Added bounded gzip PCM for the speech HTTP path, receiver-language filtering for the local worker, refreshed the membership lease before resuming, and fixed invitation checks on same-document hash navigation. Added shaped network runs and original-track capture for fixture-only tests.
+- Fourteen Node tests and build passed. Shaped Chromium guest connected in 1.99 s, both original paths decoded controlled speech, and compressed mock translation reduced guest-origin first playback by about 0.7 s in the two-sample comparison. No physical WAN, real Azure or TURN result is claimed.
+- GitHub write access and hosted Vercel/Azure remain blocked. Deliver a verified incremental Git bundle and keep V2.1 and production intact. Next actions are in RESUME_TASK.md.

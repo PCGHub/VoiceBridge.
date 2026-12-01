@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const base = process.env.VOICEBRIDGE_BASE_URL || 'http://127.0.0.1:3000';
@@ -88,7 +89,55 @@ async function setUp(page, name) {
       }).observe(list, { subtree: true, childList: true, characterData: true });
     });
 
+    let recording;
     window.voiceBridgeTest = {
+      async recordOriginal() {
+        const context = new AudioContext();
+        await context.resume();
+        const stream = document.getElementById('remote-audio').srcObject;
+        const source = context.createMediaStreamSource(stream);
+        const processor = context.createScriptProcessor(1024, 1, 1);
+        const frames = [];
+        const capture = { context, source, processor, frames, firstAt: null };
+        processor.onaudioprocess = event => {
+          const frame = new Float32Array(event.inputBuffer.getChannelData(0));
+          if (capture.firstAt === null && frame.some(sample => Math.abs(sample) > 0.02)) capture.firstAt = timestamp();
+          frames.push(frame);
+        };
+        source.connect(processor).connect(context.destination);
+        recording = capture;
+      },
+      async finishRecording() {
+        const { context, source, processor, frames, firstAt } = recording;
+        source.disconnect();
+        processor.disconnect();
+        await context.close();
+        recording = null;
+        const length = frames.reduce((total, frame) => total + frame.length, 0);
+        const wav = new ArrayBuffer(44 + length * 2);
+        const view = new DataView(wav);
+        for (const [offset, label] of [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']]) {
+          [...label].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
+        }
+        view.setUint32(4, wav.byteLength - 8, true);
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, context.sampleRate, true);
+        view.setUint32(28, context.sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        view.setUint32(40, length * 2, true);
+        let offset = 44;
+        for (const frame of frames) for (const sample of frame) {
+          view.setInt16(offset, Math.round(Math.max(-1, Math.min(1, sample)) * 32767), true);
+          offset += 2;
+        }
+        const bytes = new Uint8Array(wav);
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        return { wav: btoa(binary), firstAt };
+      },
       play(language) {
         if (!input) throw new Error('Call microphone is not ready');
         const { context, destination, buffers } = input;
@@ -208,6 +257,15 @@ try {
   const guest = await guestContext.newPage();
   await setUp(host, 'host');
   await setUp(guest, 'guest');
+  if (process.env.VOICEBRIDGE_TEST_POOR_NETWORK === '1') {
+    assert.equal(engine, 'chromium', 'network emulation uses Chromium CDP');
+    const cdp = await guestContext.newCDPSession(guest);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false, latency: 120, downloadThroughput: 75_000, uploadThroughput: 48_000,
+      packetLoss: 8, packetQueueLength: 32, packetReordering: true,
+    });
+  }
 
   await host.goto(base);
   await host.locator('#source-language option').first().waitFor({ state: 'attached' });
@@ -216,11 +274,13 @@ try {
   await host.locator('#source-language').selectOption('en');
   await host.locator('#target-language').selectOption('en');
   await verifyMicrophone(host, 'en');
+  const hostStart = Date.now();
   await host.locator('#join').click();
   await host.waitForFunction(() => {
     const url = new URL(document.getElementById('invite-link').value || location.href);
     return url.pathname === '/call' && /^#invite=[\w-]+$/.test(url.hash);
   });
+  const hostConnectionMs = Date.now() - hostStart;
   const invite = await host.locator('#invite-link').inputValue();
   await host.locator('#copy-link').click();
   if (engine === 'chromium') {
@@ -236,6 +296,7 @@ try {
   await guest.locator('#target-language').selectOption('es');
   assert.equal(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await verifyMicrophone(guest, 'es');
+  const guestStart = Date.now();
   const admission = waitForRoomAction(guest, 'join');
   await guest.locator('#join').click();
   const joined = await admission;
@@ -244,8 +305,25 @@ try {
 
   stage = 'establishing LiveKit audio and translation';
   await Promise.all([host, guest].map(waitForLiveMedia));
+  const guestConnectionMs = Date.now() - guestStart;
   await Promise.all([host, guest].map(page => page.waitForFunction(() =>
     document.getElementById('speech-status').textContent === 'Ready')));
+
+  const captureDir = process.env.VOICEBRIDGE_TEST_RTP_CAPTURE_DIR;
+  if (captureDir) {
+    await mkdir(captureDir, { recursive: true });
+    for (const [speaker, listener, code] of [[guest, host, 'es'], [host, guest, 'en']]) {
+      await listener.locator('#audio-mode').selectOption('original');
+      await listener.evaluate(() => window.voiceBridgeTest.recordOriginal());
+      const fixture = await speaker.evaluate(language => window.voiceBridgeTest.play(language), code);
+      await listener.waitForFunction(end => performance.timeOrigin + performance.now() > end + 550, fixture.endedAt);
+      const capture = await listener.evaluate(() => window.voiceBridgeTest.finishRecording());
+      assert.equal(typeof capture.firstAt, 'number', 'the remote original track must contain signal');
+      await writeFile(join(captureDir, `${code}.wav`), Buffer.from(capture.wav, 'base64'));
+      console.log({ originalLanguage: code, onsetToDecodedAudioMs: Math.round(capture.firstAt - fixture.beganAt) });
+      await listener.locator('#audio-mode').selectOption('auto');
+    }
+  }
 
   stage = 'rejecting a third participant';
   const third = await guestContext.newPage();
@@ -281,8 +359,13 @@ try {
   const runs = Number(process.env.VOICEBRIDGE_SPEECH_RUNS || 2);
   assert.ok(Number.isInteger(runs) && runs > 0 && runs <= 10);
   for (let index = 0; index < runs; index++) {
-    await measure(guest, host, 'guest', 'es');
-    await measure(host, guest, 'host', 'en');
+    if (process.env.VOICEBRIDGE_TEST_HOST_FIRST === '1') {
+      await measure(host, guest, 'host', 'en');
+      await measure(guest, host, 'guest', 'es');
+    } else {
+      await measure(guest, host, 'guest', 'es');
+      await measure(host, guest, 'host', 'en');
+    }
   }
   await host.locator('#source-language').selectOption('es');
   await guest.locator('#source-language').selectOption('en');
@@ -333,6 +416,7 @@ try {
   stage = 'recovering the same guest after reload';
   await guest.reload();
   await guest.getByRole('heading', { name: 'Reconnect to your call' }).waitFor();
+  await guest.locator('#target-language option').first().waitFor({ state: 'attached' });
   assert.equal(await guest.locator('#target-language').inputValue(), 'en');
   await verifyMicrophone(guest, 'en');
   await guest.locator('#join').click();
@@ -366,6 +450,7 @@ try {
   await ended.getByRole('heading', { name: 'Invitation unavailable' }).waitFor();
 
   assert.deepEqual(errors, []);
+  console.log({ hostConnectionMs, guestConnectionMs });
   console.table(samples);
   for (const metric of Object.keys(samples[0]).slice(1)) {
     const values = samples.map(sample => sample[metric]).sort((a, b) => a - b);

@@ -20,14 +20,25 @@ function frameLevel(frame) {
   return Math.sqrt(sum / (view.byteLength / 2));
 }
 
-function encodeFrames(frames) {
-  const bytes = new Uint8Array(frames.length * frameBytes);
+async function encodeFrames(frames) {
+  let bytes = new Uint8Array(frames.length * frameBytes);
   frames.forEach((frame, index) => bytes.set(new Uint8Array(frame), index * frameBytes));
+  let encoding = "pcm";
+  if (typeof CompressionStream === "function") {
+    try {
+      const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+      const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+      if (compressed.length < bytes.length) {
+        bytes = compressed;
+        encoding = "gzip";
+      }
+    } catch { /* Raw PCM is supported on older browsers. */ }
+  }
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += 8192) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
   }
-  return btoa(binary);
+  return { audio: btoa(binary), encoding };
 }
 
 export class AzureClient extends SpeechClient {
@@ -135,7 +146,7 @@ export class AzureClient extends SpeechClient {
         method: "POST", cache: "no-store", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...this.member, from: settings.from, to: settings.to,
-          ...(settings.voice && { voice: settings.voice }), audio: encodeFrames(frames) }),
+          ...(settings.voice && { voice: settings.voice }), ...(await encodeFrames(frames)) }),
       });
       if (response.status === 429) {
         this.diagnostics.request = "Throttled";
@@ -236,11 +247,11 @@ export class AzureClient extends SpeechClient {
       const event = JSON.parse(decoder.decode(bytes));
       if (event.type === "unavailable") {
         this.onUnavailable("Your partner’s translation is unavailable. Original voice is active.");
-      } else if (event.type === "audio" && this.acceptsLanguage(event.to) && this.audible && typeof event.pcm === "string"
+      } else if (event.type === "audio" && /^[0-9a-f-]{36}$/.test(event.id) && this.acceptsLanguage(event.to) && this.audible && typeof event.pcm === "string"
         && event.pcm.length <= 10924) {
         const raw = Uint8Array.from(atob(event.pcm), char => char.charCodeAt(0));
         this.audioRate = 24000;
-        if (this.peerTiming?.id === event.id && !this.peerTiming.played) {
+        if (this.peerTiming && this.peerTiming.id === event.id && !this.peerTiming.played) {
           this.peerTiming.played = true;
           const lead = Math.max(0.06, this.nextAudioTime - this.context.currentTime) * 1000;
           this.diagnostics.audio = `${Math.round(performance.now() - this.peerTiming.captionAt + lead)} ms`;

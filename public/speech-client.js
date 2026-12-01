@@ -5,12 +5,13 @@ const audioLead = 0.06;
 const maxAudioAhead = 30;
 
 export class SpeechClient {
-  constructor(context, destination, { onEvent, onState, onReconnect }) {
+  constructor(context, destination, { onEvent, onState, onReconnect, acceptsLanguage = () => true }) {
     this.context = context;
     this.destination = destination;
     this.onEvent = onEvent;
     this.onState = onState;
     this.onReconnect = onReconnect;
+    this.acceptsLanguage = acceptsLanguage;
     this.audioSources = new Set();
     this.closed = false;
     this.muted = false;
@@ -107,7 +108,7 @@ export class SpeechClient {
 
   receive(message) {
     if (message instanceof ArrayBuffer) {
-      if (this.audioRate && this.audible) this.play(message);
+      if (this.audioRate && this.audible && (!this.audioLanguage || this.acceptsLanguage(this.audioLanguage))) this.play(message);
       return;
     }
     let event;
@@ -125,6 +126,7 @@ export class SpeechClient {
         if (this.initialSettings !== this.settings) this.update(this.settings);
         break;
       case "audio-start": {
+        this.audioLanguage = event.to;
         const encoding = event.encoding ?? "pcm_s16le";
         this.audioRate = encoding === "pcm_s16le" && Number.isInteger(event.sampleRate)
           && event.sampleRate >= 8000 && event.sampleRate <= 48000

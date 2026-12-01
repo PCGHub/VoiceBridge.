@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
@@ -294,6 +295,7 @@ test('Azure utterance endpoint authenticates room membership and reserves quota 
   assert.equal((await post('/api/azure', { ...input, session: randomBytes(32).toString('base64url') })).status, 403);
   assert.equal((await post('/api/azure', { ...input, voice: 'en-US-GuyNeural' })).status, 400);
   assert.equal((await post('/api/azure', { ...input, audio: 'a'.repeat(222000) })).status, 413);
+  assert.equal((await post('/api/azure', { ...input, audio: gzipSync(Buffer.alloc(160001)).toString('base64'), encoding: 'gzip' })).status, 400);
   outcome = 'busy';
   assert.equal((await post('/api/azure', input)).status, 429);
   outcome = 'quota';
@@ -301,7 +303,7 @@ test('Azure utterance endpoint authenticates room membership and reserves quota 
   assert.equal(calls.length, 0);
 
   outcome = 'ok';
-  for (const utterance of [input, { ...input, from: 'auto', to: 'en', voice: 'en-US-GuyNeural' }]) {
+  for (const utterance of [input, { ...input, from: 'auto', to: 'en', voice: 'en-US-GuyNeural', audio: gzipSync(Buffer.alloc(3200)).toString('base64'), encoding: 'gzip' }]) {
     const response = await post('/api/azure', utterance);
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type'), /ndjson/);

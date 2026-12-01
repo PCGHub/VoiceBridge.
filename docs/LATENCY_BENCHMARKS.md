@@ -43,3 +43,19 @@ The latest UI and browser harness also passed all four pairs using local Whisper
 | Original caption | 3505 / 3895 ms | 1013 / 1366 ms |
 | Translated caption | 3505 / 3895 ms | 1013 / 1366 ms |
 | First translated PCM scheduled | 6230 / 7039 ms | 3738 / 4510 ms |
+
+## V2.2 reliability and network runs
+
+Headless Chromium, actual local LiveKit, and controlled spoken fixtures. The Azure HTTP path used an injected recognizer and a generated tone. Connection timing starts after microphone verification at the Join click. Original audio ends at decoded sample arrival, before hardware output. Each profile has two original-audio samples and four translation samples.
+
+| Condition | Host / guest join | Original onset to decoded audio (ES / EN) | First translated PCM after speech end p50 / p95 |
+| --- | ---: | ---: | ---: |
+| V2.2 loopback, raw PCM | 338 / 403 ms | 58 / 56 ms | 365 / 388 ms |
+| V2.2 shaped guest, raw PCM | 427 / 2030 ms | 57 / 54 ms | 1775 / 3281 ms |
+| V2.2 shaped guest, gzip PCM | 356 / 1994 ms | 57 / 52 ms | 1406 / 2608 ms |
+
+The shaped Chromium guest used 120 ms HTTP latency, 600 kb/s down, 384 kb/s up, 8% configured WebRTC packet loss, a 32-packet queue, and packet reordering. There was no independent WAN jitter source or forced TURN relay. Shaped guest-origin translation median moved from 3230 ms to 2523 ms after speech end in these small runs. Clean-loopback V2.1 first PCM was 363 / 382 ms, broadly similar to V2.2. These comparisons exclude real Azure inference and cannot establish a hosted speed target.
+
+The non-compressed shaped run captured both decoded original tracks. With local Whisper Base, the two received fixtures had zero word edits against the same recognizer's source-fixture transcripts (16 total words). This is an automated proxy on two short samples. A human intelligibility score and a reliable 85% threshold on production networks remain unverified. Adaptive bitrate, jitter buffering, and relay behaviour depend on browser and LiveKit configuration.
+
+The separate real local worker run joined in 360 ms host / 394 ms guest. Across four samples, first translated PCM was 6636 / 6820 ms p50/p95 from onset and 4144 / 4291 ms from speech end. This run used Whisper Base, Bergamot and Kokoro and is not directly comparable with the injected-provider rows.

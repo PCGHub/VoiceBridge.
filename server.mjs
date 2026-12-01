@@ -1,3 +1,5 @@
+import { promisify } from 'node:util'
+import { gunzip } from 'node:zlib'
 import { azureVoices, createAzureSpeech, maxPcm } from './azure-speech.mjs'
 import { createSpeechBudget, reserveSpeech } from './speech-budget.mjs'
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -8,6 +10,7 @@ import { isIP } from 'node:net'
 import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk'
 import { capability, createRoomStore, hashSecret, heartbeatSeconds, makeMembership, makeRoom, tokenSeconds, uuid } from './rooms.mjs'
 
+const unzipAudio = promisify(gunzip)
 const require = createRequire(import.meta.url)
 const liveKitBrowserSdk = require.resolve('livekit-client')
 const languages = [
@@ -501,20 +504,25 @@ function createApi({
     if (!azureReady) throw new HttpError(503, 'Azure speech is not configured.')
     const input = await readJson(request, 220_000)
     const session = sessionInput(input)
-    const { from, to, voice, audio } = input
+    const { from, to, voice, audio, encoding = 'pcm' } = input
     if (!(from === 'auto' || languageCodes.has(from)) || !languageCodes.has(to)
       || (voice !== undefined && !azureVoices.some(item => item.id === voice && item.language === to))
-      || typeof audio !== 'string' || audio.length > Math.ceil(maxPcm / 3) * 4
+      || !['pcm', 'gzip'].includes(encoding) || typeof audio !== 'string' || audio.length > Math.ceil(maxPcm / 3) * 4
       || !/^[A-Za-z0-9+/]+={0,2}$/.test(audio) || audio.length % 4 !== 0) {
       throw new HttpError(400, 'Provide bounded PCM and supported speech settings.')
     }
-    const pcm = Buffer.from(audio, 'base64')
+    const authorized = await run('token', { ...session, rate: rate(request, 'token') })
+    failFor(authorized.code)
+    let pcm = Buffer.from(audio, 'base64')
+    if (encoding === 'gzip') {
+      try { pcm = await unzipAudio(pcm, { maxOutputLength: maxPcm }) } catch {
+        throw new HttpError(400, 'Invalid compressed speech audio.')
+      }
+    }
     if (pcm.length < 3200 || pcm.length > maxPcm || pcm.length % 2 !== 0) {
       throw new HttpError(400, 'Invalid PCM length.')
     }
 
-    const authorized = await run('token', { ...session, rate: rate(request, 'token') })
-    failFor(authorized.code)
     let lease
     try { lease = await reserveSpeech(budget, pcm.length) } catch {
       throw new HttpError(503, 'Speech quota verification is unavailable.')

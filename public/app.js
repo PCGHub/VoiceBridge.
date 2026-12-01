@@ -574,6 +574,7 @@ async function setupSpeech(call, credentials) {
   }
   if (activeCall !== call) return;
   const events = {
+    acceptsLanguage: (code) => code === ui["target-language"].value,
     onEvent: (event) => speechEvent(call, event),
     onState: (state) => speechState(call, state),
     onReconnect: () => void reconnectSpeech(call),
@@ -619,6 +620,7 @@ function stopMicMeter(gate) {
 function closeMicGate() {
   if (micGate) {
     stopMicMeter(micGate);
+    clearTimeout(micGate.timeout);
     micGate.track?.stop();
     micGate = null;
   }
@@ -629,6 +631,7 @@ function closeMicGate() {
 function openMicGate() {
   if (activeCall || ui["prepare-mic"].disabled || ui["mic-dialog"].open) return;
   closeMicGate();
+  stopMicrophoneTest();
   ui["mic-dialog-level"].value = 0;
   ui["mic-confirm"].disabled = true;
   ui["mic-request"].disabled = false;
@@ -751,6 +754,11 @@ async function startCall() {
     }
     storeMembership(membership);
     history.replaceState(null, "", "/call");
+    if (recovery) {
+      const result = await roomAction("heartbeat", membershipData(call));
+      if (result.status !== "open") throw new RequestError("This call has ended or expired.", 410);
+      if (activeCall !== call) return;
+    }
     const credentials = await post("/api/token", membershipData(call));
     if (activeCall !== call) return;
     attachRoomEvents(call);
@@ -931,9 +939,14 @@ async function performMicrophoneTest() {
   }
 }
 
+function speakerTestNotice(message) {
+  ui["device-status"].textContent = message;
+  if (ui["mic-dialog"].open) ui["mic-dialog-status"].textContent = message;
+}
+
 async function performSpeakerTest() {
   if (!AudioContextClass) {
-    ui["device-status"].textContent = "Audio testing is unavailable in this browser.";
+    speakerTestNotice("Audio testing is unavailable in this browser.");
     return;
   }
   if (speakerTestContext) return;
@@ -961,7 +974,7 @@ async function performSpeakerTest() {
       void context.close();
       speakerTestContext = null;
       ui["test-speaker"].disabled = false;
-      ui["device-status"].textContent = "Speaker test complete.";
+      speakerTestNotice("Speaker test complete. If you heard no tone, check the selected output and volume.");
     };
     tone.start(start);
     tone.stop(start + 0.5);
@@ -971,7 +984,7 @@ async function performSpeakerTest() {
     void context.close().catch(() => {});
     speakerTestContext = null;
     ui["test-speaker"].disabled = false;
-    ui["device-status"].textContent = "The selected speaker could not be played.";
+    speakerTestNotice("The selected speaker could not be played. Try the system default or allow playback.");
   }
 }
 
@@ -1069,6 +1082,10 @@ ui["mic-speaker"].addEventListener("click", () => {
 ui["mic-confirm"].addEventListener("click", () => {
   if (!micGate?.verified || micGate.track.readyState !== "live") return;
   stopMicMeter(micGate);
+  micGate.timeout = setTimeout(() => {
+    closeMicGate();
+    showNotice("Microphone check expired. Check the microphone again to join.", "audio");
+  }, 90_000);
   ui["mic-dialog"].close();
   toggleJoin();
   ui.join.focus();
@@ -1169,7 +1186,8 @@ window.addEventListener("pagehide", () => {
 });
 
 async function checkInvitation() {
-  const hash = new URLSearchParams(location.hash.slice(1));
+  const checkedHash = location.hash;
+  const hash = new URLSearchParams(checkedHash.slice(1));
   const invite = hash.get("invite");
   if (location.pathname === "/call" && !invite) {
     try {
@@ -1189,9 +1207,17 @@ async function checkInvitation() {
   }
   try {
     await roomAction("check", { invite });
+    if (activeCall || location.hash !== checkedHash) return;
     pendingInvite = invite;
+    resumeMembership = null;
+    inviteBlocked = false;
+    ui.join.hidden = false;
+    ui["return-dashboard"].hidden = true;
     setPage(true);
+    showNotice("");
+    toggleJoin();
   } catch (error) {
+    if (activeCall || location.hash !== checkedHash) return;
     showInvalidInvite([404, 410].includes(error.status)
       ? "This invitation expired or the call has ended. Start a new call from the dashboard."
       : "Couldn’t verify this invitation. Open it again when the call service is available.");
@@ -1207,6 +1233,10 @@ function showInvalidInvite(message) {
   toggleJoin();
   showNotice(message);
 }
+
+window.addEventListener("hashchange", () => {
+  if (!activeCall && new URLSearchParams(location.hash.slice(1)).has("invite")) void checkInvitation();
+});
 
 await checkInvitation();
 

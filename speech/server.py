@@ -306,11 +306,12 @@ class Session:
             return
         try:
             await peer.send_event(event)
-            await self.stream_audio(peer, speaker["id"], translation, preferences.voice)
+            if source != preferences.target:
+                await self.stream_audio(peer, speaker["id"], translation, preferences.voice, preferences.target)
         except ConnectionClosed:
             return
 
-    async def stream_audio(self, peer, utterance_id, text, voice):
+    async def stream_audio(self, peer, utterance_id, text, voice, target):
         loop = asyncio.get_running_loop()
         models = self.service.models
         began = False
@@ -326,6 +327,7 @@ class Session:
                     "id": utterance_id,
                     "speaker": self.member,
                     "sampleRate": models.tts.sample_rate,
+                    "to": target,
                     "encoding": "pcm_s16le",
                 }))
             block = audio_bytes(samples)
