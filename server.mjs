@@ -35,7 +35,7 @@ const maxBodyBytes = 4096
 const maxTranslationLength = 600
 const maxPendingTranslations = 6
 const maxPendingRoomRequests = 12
-const roomSettings = { maxParticipants: 2, emptyTimeout: 120, departureTimeout: 120 }
+const roomSettings = { maxParticipants: 2, emptyTimeout: 330, departureTimeout: 330 }
 const roomActionLimits = { create: 10, check: 60, join: 30, heartbeat: 120, leave: 60, end: 60, token: 60 }
 
 const responseHeaders = {
@@ -413,7 +413,7 @@ function createApi({
       pendingRooms++
       try {
         const created = await run('create', {
-          room: room.id, inviteHash: room.hash,
+          room: room.id, inviteHash: room.hash, recoveryV22: true,
           member: { id: member.id, hash: member.hash, name: member.name, language: member.language },
           rate: actionRate,
         })

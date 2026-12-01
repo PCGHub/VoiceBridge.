@@ -188,3 +188,7 @@ body:not([data-in-call]) .call-stage { min-height: 220px; }
 .call-diagnostics summary { cursor: pointer; }
 .call-diagnostics dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .3rem 1rem; font-size: .8rem; }
 .call-diagnostics dt, .call-diagnostics dd { margin: 0; overflow-wrap: anywhere; }
+
+#mic-dialog { width: min(28rem, calc(100% - 2rem)); padding: 1.5rem; border: 1px solid #3a4352; border-radius: 1rem; background: #151b24; color: #f3f5f9; }
+#mic-dialog::backdrop { background: rgb(0 0 0 / .65); }
+#mic-dialog meter { display: block; width: 100%; margin: 1rem 0; }

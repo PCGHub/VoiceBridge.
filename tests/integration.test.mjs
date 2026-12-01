@@ -145,7 +145,7 @@ test('LiveKit tokens require a room session, remain reconnectable and enforce vo
   assert.equal(identities.size, 1);
   assert.equal(rooms.length, provisioned);
   assert.deepEqual(rooms[0], {
-    name: `vb_${room}`, maxParticipants: 2, emptyTimeout: 120, departureTimeout: 120,
+    name: `vb_${room}`, maxParticipants: 2, emptyTimeout: 330, departureTimeout: 330,
   });
 });
 
@@ -211,6 +211,20 @@ test('an expired invite refuses new joins as the host keeps their room open', as
   }
   const expired = await post('/api/rooms', { action: 'join', invite: host.invite, name: 'Guest', language: 'es' });
   assert.equal(expired.status, 410);
+});
+
+test('admitted participants can mint fresh media tokens within the five-minute window', async t => {
+  const { post, advanceTime } = await startApp(t);
+  const host = await createRoom(post);
+  const joined = await post('/api/rooms', { action: 'join', invite: host.invite, language: 'es' });
+  assert.equal(joined.status, 200);
+  const guest = await joined.json();
+  advanceTime(299_000);
+  for (const { room, session } of [host, guest]) {
+    assert.equal((await post('/api/token', { room, session })).status, 200);
+  }
+  advanceTime(1_001);
+  assert.equal((await post('/api/token', { room: guest.room, session: guest.session })).status, 410);
 });
 
 test('speech worker authorization is room-scoped and rejects a revoked guest', async t => {

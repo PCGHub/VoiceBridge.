@@ -60,6 +60,8 @@
           </div>
 
           <div class="call-actions">
+            <button class="button button-secondary" id="prepare-mic" type="button">Check microphone</button>
+            <a class="button button-secondary" id="return-dashboard" href="/" hidden>Return to dashboard</a>
             <button class="button button-primary" id="join" type="button" aria-describedby="consent-description" disabled>New call</button>
             <button class="button button-secondary" id="mute" type="button" aria-pressed="false" hidden>Mute mic</button>
             <button class="button button-leave" id="leave" type="button" hidden>End call</button>
@@ -114,11 +116,11 @@
           <div class="settings-body">
             <div class="field-pair">
               <div class="field">
-                <label for="source-language">My language</label>
+                <label for="source-language">Spoken language</label>
                 <select id="source-language" disabled></select>
               </div>
               <div class="field">
-                <label for="target-language">Partner language</label>
+                <label for="target-language">Listening language</label>
                 <select id="target-language" disabled></select>
               </div>
             </div>
@@ -133,9 +135,10 @@
               <div class="field">
                 <label for="audio-mode">Incoming audio</label>
                 <select id="audio-mode">
-                  <option value="translated">Translated voice</option>
-                  <option value="original">Original voice</option>
-                  <option value="both" selected>Both voices</option>
+                  <option value="auto" selected>Automatic</option>
+                  <option value="translated">Translated Only</option>
+                  <option value="original">Original Only</option>
+                  <option value="both">Original + Translated</option>
                 </select>
               </div>
               <div class="field">
@@ -183,6 +186,17 @@
       </aside>
     </div>
   </main>
+  <dialog id="mic-dialog" aria-labelledby="mic-dialog-title">
+    <h2 id="mic-dialog-title">Check your microphone</h2>
+    <p id="mic-dialog-status" role="status">Allow access, then speak to verify your microphone.</p>
+    <meter id="mic-dialog-level" min="0" max="1" value="0" aria-label="Microphone input"></meter>
+    <div class="call-actions">
+      <button class="button button-secondary" id="mic-request" type="button">Allow microphone</button>
+      <button class="button button-secondary" id="mic-speaker" type="button">Test speaker</button>
+      <button class="button button-primary" id="mic-confirm" type="button" disabled>Continue</button>
+      <button class="button button-secondary" id="mic-cancel" type="button">Cancel</button>
+    </div>
+  </dialog>
   <audio id="remote-audio" autoplay playsinline></audio>
   <audio id="translated-audio" autoplay playsinline></audio>
   <audio id="speaker-test-audio" playsinline></audio>

@@ -39,7 +39,7 @@ test('maintenance tombstones expired hosts and retains failed cleanup as pending
   try {
     const { room, host } = provision(store)
     assert.deepEqual(store.run('sweep', {}).work, [])
-    now += 75_000
+    now += 300_000
     const work = { room: room.id, delete: true, members: [host.id] }
     assert.deepEqual(store.run('sweep', {}).work, [work])
     assert.deepEqual(store.run('sweep', {}).work, [work])

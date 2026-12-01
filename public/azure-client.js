@@ -31,9 +31,9 @@ function encodeFrames(frames) {
 }
 
 export class AzureClient extends SpeechClient {
-  constructor(context, destination, events, { member, publish, hasPeer, onUnavailable }) {
+  constructor(context, destination, events, { member, publish, hasPeer, onUnavailable, acceptsLanguage }) {
     super(context, destination, events);
-    Object.assign(this, { member, publish, hasPeer, onUnavailable });
+    Object.assign(this, { member, publish, hasPeer, onUnavailable, acceptsLanguage });
     this.diagnostics = {};
     this.noiseFloor = 80;
     this.resetFrames();
@@ -47,6 +47,7 @@ export class AzureClient extends SpeechClient {
   }
 
   update(settings) {
+    if (this.settings?.to !== settings.to) this.cancelInput();
     this.settings = settings;
     this.resetFrames();
   }
@@ -142,6 +143,7 @@ export class AzureClient extends SpeechClient {
         const result = await response.json();
         if (result.error?.includes("allowance")) this.disable(result.error);
         else {
+          this.signalUnavailable();
           this.onState("Busy · take turns speaking");
           this.onEvent({ type: "error", message: "That phrase was not translated because the shared speech slot was busy. Take turns speaking or use original audio." });
         }
@@ -181,7 +183,7 @@ export class AzureClient extends SpeechClient {
               const data = encoder.encode(JSON.stringify({ ...event, id }));
               if (data.byteLength <= 12000) await this.publish(data, topic);
             } else if (event.type === "audio") {
-              const data = encoder.encode(JSON.stringify({ type: "audio", id, pcm: event.pcm }));
+              const data = encoder.encode(JSON.stringify({ type: "audio", id, to: settings.to, pcm: event.pcm }));
               if (data.byteLength <= 12000) await this.publish(data, topic);
             }
           }
@@ -199,6 +201,7 @@ export class AzureClient extends SpeechClient {
         this.diagnostics.error ??= "TRANSPORT";
         this.diagnostics.request = "Failed";
         this.onState("Retrying");
+        this.signalUnavailable();
         this.onUnavailable("A phrase could not be translated. Original voice is active. The next phrase will retry.");
       }
     } finally {
@@ -212,9 +215,7 @@ export class AzureClient extends SpeechClient {
     this.cancelInput();
     this.onState("Unavailable");
     this.onUnavailable(message);
-    if (this.hasPeer()) {
-      void this.publish(encoder.encode('{"type":"unavailable"}'), topic).catch(() => {});
-    }
+    this.signalUnavailable();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.ready = false;
     // Recover on fresh speech after a cooling-off period; original audio stays enabled.
@@ -223,13 +224,19 @@ export class AzureClient extends SpeechClient {
     }, 60_000);
   }
 
+  signalUnavailable() {
+    if (this.hasPeer()) {
+      void this.publish(encoder.encode('{"type":"unavailable"}'), topic).catch(() => {});
+    }
+  }
+
   receivePeer(bytes, speaker, receivedTopic) {
     if (this.closed || receivedTopic !== topic || bytes.byteLength > 12000) return;
     try {
       const event = JSON.parse(decoder.decode(bytes));
       if (event.type === "unavailable") {
-        this.onUnavailable("Your guest’s translation is unavailable. Original voice is active.");
-      } else if (event.type === "audio" && this.audible && typeof event.pcm === "string"
+        this.onUnavailable("Your partner’s translation is unavailable. Original voice is active.");
+      } else if (event.type === "audio" && this.acceptsLanguage(event.to) && this.audible && typeof event.pcm === "string"
         && event.pcm.length <= 10924) {
         const raw = Uint8Array.from(atob(event.pcm), char => char.charCodeAt(0));
         this.audioRate = 24000;

@@ -23,6 +23,22 @@ let config;
 let languages = new Map();
 let voices = defaultVoices;
 let pendingInvite = null;
+let resumeMembership = null;
+let micGate = null;
+let inviteBlocked = false;
+const recoveryKey = "voicebridge-v22-membership";
+
+function storeMembership(membership) {
+  if (membership && languages.size) {
+    membership = { ...membership, spoken: ui["source-language"].value, listening: ui["target-language"].value };
+  }
+  resumeMembership = membership;
+  try {
+    if (membership) sessionStorage.setItem(recoveryKey, JSON.stringify(membership));
+    else sessionStorage.removeItem(recoveryKey);
+  } catch { /* Recovery remains available in memory. */ }
+}
+
 let activeCall = null;
 let glossary = [];
 let noticeKind;
@@ -44,7 +60,9 @@ function setStatus(label, state) {
 function toggleJoin() {
   ui.join.disabled = !config || config.liveKitReady === false || !liveKit
     || !window.isSecureContext || !navigator.mediaDevices?.getUserMedia
-    || !ui.consent.checked || !!activeCall;
+    || !ui.consent.checked || !!activeCall || inviteBlocked || ui["mic-dialog"].open || !micGate?.verified
+    || micGate.track?.readyState !== "live";
+  ui["prepare-mic"].disabled = !config || !ui.consent.checked || !!activeCall || inviteBlocked;
 }
 
 function setPage(invited = false) {
@@ -61,7 +79,11 @@ function setPage(invited = false) {
   ui["room-status"].textContent = invited
     ? "You were invited to a two-person voice call."
     : "Start a two-person room, then share its invitation.";
-  ui.join.textContent = invited ? "Join call" : "New call";
+  if (!inCall && resumeMembership) {
+    ui["page-title"].textContent = "Reconnect to your call";
+    ui["room-status"].textContent = "Verify your microphone to reconnect with the same session.";
+  }
+  ui.join.textContent = resumeMembership ? "Reconnect" : invited ? "Join call" : "New call";
 }
 
 class RequestError extends Error {
@@ -131,7 +153,7 @@ function alternateLanguage(current) {
 }
 
 function activeTarget() {
-  return activeCall?.guestLanguage ?? ui["target-language"].value;
+  return activeCall?.partnerListening ?? alternateLanguage(ui["source-language"].value);
 }
 
 function updateVoiceOptions() {
@@ -147,10 +169,9 @@ function updateLanguages() {
   ui["local-language"].textContent = ui["language-mode"].value === "auto"
     ? `${labelFor(source)} · Auto detect` : labelFor(source);
   const guest = activeCall?.guestLanguage;
-  if (guest) ui["target-language"].value = guest;
-  ui["target-language"].disabled = !config || !!guest;
+  ui["target-language"].disabled = !config;
   ui["remote-language"].textContent = activeCall?.room.remoteParticipants.size
-    ? labelFor(activeTarget()) : "Awaiting guest";
+    ? (guest ? labelFor(guest) : "Language pending") : "Awaiting guest";
   updateVoiceOptions();
 }
 
@@ -187,7 +208,7 @@ function updateCallStatus(call) {
 async function publishLanguage(call) {
   if (activeCall !== call || !call.connected || !call.room.remoteParticipants.size) return;
   try {
-    const payload = encoder.encode(JSON.stringify({ language: ui["source-language"].value }));
+    const payload = encoder.encode(JSON.stringify({ language: ui["source-language"].value, listening: ui["target-language"].value }));
     await call.room.localParticipant.publishData(payload, { reliable: true, topic });
   } catch {
     // Room reconnect events retry the announcement.
@@ -197,10 +218,13 @@ async function publishLanguage(call) {
 function receiveLanguage(call, bytes, participant, receivedTopic) {
   if (activeCall !== call || receivedTopic !== topic || !participant || bytes.length > 256) return;
   try {
-    const { language } = JSON.parse(decoder.decode(bytes));
+    const { language, listening } = JSON.parse(decoder.decode(bytes));
     if (!languages.has(language)) return;
     const first = !call.guestLanguage;
+    if (call.guestLanguage !== language) call.partnerDetected = null;
     call.guestLanguage = language;
+    call.partnerListening = languages.has(listening) ? listening : language;
+    applyAudioMode();
     updateLanguages();
     updateSpeech();
     if (first) void publishLanguage(call);
@@ -275,6 +299,11 @@ function speechEvent(call, event) {
     }
     if (noticeKind === "speech") showNotice("");
   } else if (["recognized", "translated", "partial"].includes(event.type)) {
+    if (event.speaker !== call.speaker && languages.has(event.from)) {
+      call.partnerDetected = event.from;
+      if (event.type === "translated" && event.to === ui["target-language"].value) call.translationUnavailable = false;
+      applyAudioMode();
+    }
     renderCaption(call, event);
   } else if (event.type === "error") {
     showNotice(typeof event.message === "string" ? event.message : "Speech translation is temporarily unavailable.", "speech");
@@ -282,7 +311,10 @@ function speechEvent(call, event) {
 }
 
 function speechState(call, state) {
-  if (activeCall === call) ui["speech-status"].textContent = state;
+  if (activeCall === call) {
+    ui["speech-status"].textContent = state;
+    applyAudioMode();
+  }
 }
 
 async function reconnectSpeech(call) {
@@ -324,8 +356,11 @@ function applyAudioMode() {
   const mode = ui["audio-mode"].value;
   const original = ui["remote-audio"];
   const translated = ui["translated-audio"];
-  original.muted = mode === "translated";
-  translated.muted = mode === "original";
+  const partnerLanguage = activeCall?.partnerDetected ?? activeCall?.guestLanguage;
+  const needsTranslation = Boolean(partnerLanguage && partnerLanguage !== ui["target-language"].value);
+  const translationReady = activeCall?.speech?.ready && !activeCall?.translationUnavailable && activeCall.room.state === "connected";
+  original.muted = (mode === "auto" || mode === "translated") && needsTranslation && !!translationReady;
+  translated.muted = mode === "original" || !needsTranslation;
   activeCall?.speech?.setAudible(!translated.muted);
   void playAudio(original);
   void playAudio(translated);
@@ -337,9 +372,9 @@ async function applySpeaker(audio) {
   }
 }
 
-function reconcileAudio(call, excluded) {
+function reconcileAudio(call, excluded, subscribedTrack) {
   if (activeCall !== call) return;
-  const remote = [...call.room.remoteParticipants.values()]
+  const remote = subscribedTrack ?? [...call.room.remoteParticipants.values()]
     .flatMap(participant => [...participant.audioTrackPublications.values()])
     .find(publication => publication.isSubscribed && publication.track && publication.track !== excluded)?.track;
   if (remote && remote !== call.remoteTrack) {
@@ -426,6 +461,7 @@ function attachRoomEvents(call) {
   const room = call.room;
   room.on(RoomEvent.ParticipantConnected, () => {
     if (activeCall !== call) return;
+    call.translationUnavailable = false;
     updateCallStatus(call);
     void publishLanguage(call);
   });
@@ -433,12 +469,15 @@ function attachRoomEvents(call) {
     if (activeCall !== call) return;
     call.speech?.cancelInput?.();
     call.guestLanguage = null;
+    call.partnerListening = null;
+    call.partnerDetected = null;
+    applyAudioMode();
     updateCallStatus(call);
     updateSpeech();
     if (call.membership.role === "guest") void heartbeat(call);
   });
   room.on(RoomEvent.TrackSubscribed, (track) => {
-    if (activeCall === call && track.kind === Track.Kind.Audio) reconcileAudio(call);
+    if (activeCall === call && track.kind === Track.Kind.Audio) reconcileAudio(call, null, track);
   });
   room.on(RoomEvent.TrackUnsubscribed, (track) => {
     if (activeCall !== call || track !== call.remoteTrack) return;
@@ -460,6 +499,7 @@ function attachRoomEvents(call) {
     if (activeCall !== call) return;
     call.reconnects = (call.reconnects || 0) + 1;
     call.speech?.cancelInput?.();
+    applyAudioMode();
     setStatus("Reconnecting", "pending");
     ui["connection-quality"].textContent = "Reconnecting";
   });
@@ -477,7 +517,7 @@ function attachRoomEvents(call) {
   });
   room.on(RoomEvent.Disconnected, () => {
     if (activeCall === call && call.connected) {
-      void endCall("This call has ended or the connection was lost.", "leave");
+      void endCall("Connection lost. You can reconnect using this session.", "recover");
     }
   });
 }
@@ -543,10 +583,11 @@ async function setupSpeech(call, credentials) {
       member: { ...membershipData(call), speaker: credentials.speaker },
       hasPeer: () => activeCall === call && call.connected && call.room.state === "connected"
         && call.room.remoteParticipants.size > 0,
+      acceptsLanguage: (code) => code === ui["target-language"].value,
       publish: (data, topic) => call.room.localParticipant.publishData(data, { reliable: true, topic }),
       onUnavailable: (message) => {
         if (activeCall !== call) return;
-        ui["audio-mode"].value = "original";
+        call.translationUnavailable = true;
         applyAudioMode();
         showNotice(message, "speech");
       },
@@ -567,10 +608,102 @@ async function setupSpeech(call, credentials) {
   }
 }
 
+function stopMicMeter(gate) {
+  cancelAnimationFrame(gate.frame);
+  gate.source?.disconnect();
+  void gate.context?.close().catch(() => {});
+  gate.source = null;
+  gate.context = null;
+}
+
+function closeMicGate() {
+  if (micGate) {
+    stopMicMeter(micGate);
+    micGate.track?.stop();
+    micGate = null;
+  }
+  if (ui["mic-dialog"].open) ui["mic-dialog"].close();
+  toggleJoin();
+}
+
+function openMicGate() {
+  if (activeCall || ui["prepare-mic"].disabled || ui["mic-dialog"].open) return;
+  closeMicGate();
+  ui["mic-dialog-level"].value = 0;
+  ui["mic-confirm"].disabled = true;
+  ui["mic-request"].disabled = false;
+  ui["mic-dialog-status"].textContent = "Allow access, then speak to verify your microphone.";
+  ui["mic-dialog"].showModal();
+}
+
+async function requestMic() {
+  if (!AudioContextClass || !navigator.mediaDevices?.getUserMedia) {
+    ui["mic-dialog-status"].textContent = "Microphone verification needs a supported browser and HTTPS.";
+    return;
+  }
+  if (micGate) {
+    stopMicMeter(micGate);
+    micGate.track?.stop();
+  }
+  const gate = { context: new AudioContextClass(), verified: false };
+  micGate = gate;
+  ui["mic-request"].disabled = true;
+  ui["mic-confirm"].disabled = true;
+  void gate.context.resume().catch(() => {});
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints() });
+    const track = stream.getAudioTracks()[0];
+    if (micGate !== gate) {
+      stream.getTracks().forEach(item => item.stop());
+      return;
+    }
+    if (!track || track.readyState !== "live") throw new Error("No live microphone was found.");
+    gate.track = track;
+    gate.source = gate.context.createMediaStreamSource(stream);
+    const analyzer = gate.context.createAnalyser();
+    gate.source.connect(analyzer);
+    const samples = new Uint8Array(analyzer.fftSize);
+    let activeFrames = 0;
+    ui["mic-dialog-status"].textContent = "Speak and watch the input meter.";
+    const measure = () => {
+      if (micGate !== gate || !gate.context) return;
+      analyzer.getByteTimeDomainData(samples);
+      const rms = Math.sqrt(samples.reduce((sum, sample) => sum + ((sample - 128) / 128) ** 2, 0) / samples.length);
+      ui["mic-dialog-level"].value = Math.min(1, rms * 8);
+      if (rms >= 0.009 && track.readyState === "live" && !track.muted) activeFrames++;
+      if (activeFrames >= 3 && !gate.verified) {
+        gate.verified = true;
+        ui["mic-confirm"].disabled = false;
+        ui["mic-dialog-status"].textContent = "Microphone signal verified.";
+      }
+      gate.frame = requestAnimationFrame(measure);
+    };
+    track.addEventListener("ended", () => {
+      if (micGate !== gate) return;
+      gate.verified = false;
+      ui["mic-confirm"].disabled = true;
+      ui["mic-dialog-status"].textContent = "Microphone disconnected. Select a device and try again.";
+      toggleJoin();
+    });
+    measure();
+  } catch (error) {
+    if (micGate !== gate) return;
+    stopMicMeter(gate);
+    gate.track?.stop();
+    ui["mic-dialog-status"].textContent = microphoneError(error);
+  } finally {
+    if (micGate === gate) ui["mic-request"].disabled = false;
+  }
+}
+
 async function startCall() {
   if (activeCall || ui.join.disabled) return;
   stopMicrophoneTest();
   const invite = pendingInvite;
+  const recovery = resumeMembership;
+  const verifiedTrack = micGate.track;
+  micGate.track = null;
+  closeMicGate();
   const call = {
     room: new liveKit.Room(),
     context: AudioContextClass ? new AudioContextClass() : null,
@@ -583,6 +716,7 @@ async function startCall() {
     speechAttempts: 0,
   };
   activeCall = call;
+  toggleJoin();
   void call.context?.resume().catch(() => showMediaUnlock(call));
   call.context?.addEventListener("statechange", () => showMediaUnlock(call));
   void call.room.startAudio().catch(() => showMediaUnlock(call));
@@ -599,14 +733,14 @@ async function startCall() {
   ui.leave.focus();
 
   try {
-    const mic = await liveKit.createLocalAudioTrack(microphoneConstraints());
+    const mic = new liveKit.LocalAudioTrack(verifiedTrack, microphoneConstraints(), true);
     if (activeCall !== call) {
       mic.stop();
       return;
     }
     call.mic = mic;
     void refreshDevices();
-    const membership = await roomAction(invite ? "join" : "create", {
+    const membership = recovery ?? await roomAction(invite ? "join" : "create", {
       language: ui["source-language"].value,
       ...(invite && { invite }),
     });
@@ -615,6 +749,8 @@ async function startCall() {
       void roomAction(membership.role === "host" ? "end" : "leave", membershipData(call)).catch(() => {});
       return;
     }
+    storeMembership(membership);
+    history.replaceState(null, "", "/call");
     const credentials = await post("/api/token", membershipData(call));
     if (activeCall !== call) return;
     attachRoomEvents(call);
@@ -623,7 +759,12 @@ async function startCall() {
       await call.room.disconnect();
       return;
     }
-    await call.room.localParticipant.publishTrack(mic, { source: liveKit.Track.Source.Microphone });
+    await call.room.localParticipant.publishTrack(mic, {
+      source: liveKit.Track.Source.Microphone,
+      audioPreset: liveKit.AudioPresets?.speech,
+      dtx: true,
+      red: true,
+    });
     if (activeCall !== call) return;
     call.connected = true;
     reconcileAudio(call);
@@ -650,7 +791,8 @@ async function startCall() {
     const message = error.status === 410
       ? "This invitation expired or the call has ended. Start a new call from the dashboard."
       : microphoneError(error);
-    await endCall(message, "auto", { retainInvite: !!invite && error.status !== 410 });
+    const terminal = [403, 410].includes(error.status);
+    await endCall(message, terminal ? "none" : call.membership ? "recover" : "none", { retainInvite: !!invite && !terminal });
   }
 }
 
@@ -658,6 +800,7 @@ async function endCall(message = "", action = "auto", { retainInvite = false } =
   const call = activeCall;
   if (!call) return;
   activeCall = null;
+  if (action !== "recover") storeMembership(null);
   clearInterval(call.heartbeat);
   clearInterval(call.diagnosticTimer);
   ui.diagnostics.open = false;
@@ -674,7 +817,7 @@ async function endCall(message = "", action = "auto", { retainInvite = false } =
 
   if (!retainInvite) {
     pendingInvite = null;
-    history.replaceState(null, "", "/");
+    if (action !== "recover" && !message) history.replaceState(null, "", "/");
   }
   ui.join.hidden = false;
   ui.mute.hidden = true;
@@ -698,13 +841,20 @@ async function endCall(message = "", action = "auto", { retainInvite = false } =
   updateLanguages();
   toggleJoin();
   ui.consent.focus();
-  setStatus("Ready to connect", "idle");
+  setStatus(action === "recover" ? "Ready to reconnect" : message ? "Call ended or unavailable" : "Ready to connect", "idle");
+  if (action !== "recover" && message && !retainInvite) {
+    inviteBlocked = true;
+    ui["page-title"].textContent = "Call unavailable";
+    ui.join.hidden = true;
+    ui["return-dashboard"].hidden = false;
+    toggleJoin();
+  }
   showNotice(message);
 
   const membershipAction = action === "auto"
     ? (call.membership?.role === "host" ? "end" : "leave") : action;
-  const request = call.membership && membershipAction !== "none"
-    ? releaseMembership(call, membershipAction, !message) : Promise.resolve();
+  const request = call.membership && !["none", "recover"].includes(membershipAction)
+    ? releaseMembership(call, membershipAction, !message || action === "auto") : Promise.resolve();
   await Promise.allSettled([request, call.room.disconnect()]);
 }
 
@@ -901,9 +1051,30 @@ function saveGlossary() {
 
 ui.join.addEventListener("click", () => void startCall());
 ui.leave.addEventListener("click", () => {
-  if (activeCall) void endCall("", "auto", { retainInvite: !activeCall.connected && !!pendingInvite });
+  if (activeCall) {
+    const message = activeCall.connected ? (activeCall.membership.role === "host" ? "You ended this call." : "You left this call.") : "";
+    void endCall(message, "auto", { retainInvite: !activeCall.connected && !!pendingInvite });
+  }
 });
-ui.consent.addEventListener("change", toggleJoin);
+ui.consent.addEventListener("change", () => {
+  if (!ui.consent.checked) closeMicGate();
+  else { toggleJoin(); openMicGate(); }
+});
+ui["prepare-mic"].addEventListener("click", openMicGate);
+ui["mic-request"].addEventListener("click", () => void requestMic());
+ui["mic-speaker"].addEventListener("click", () => {
+  ui["mic-dialog-status"].textContent = "Listen for the speaker test tone.";
+  void performSpeakerTest();
+});
+ui["mic-confirm"].addEventListener("click", () => {
+  if (!micGate?.verified || micGate.track.readyState !== "live") return;
+  stopMicMeter(micGate);
+  ui["mic-dialog"].close();
+  toggleJoin();
+  ui.join.focus();
+});
+ui["mic-cancel"].addEventListener("click", closeMicGate);
+ui["mic-dialog"].addEventListener("cancel", event => { event.preventDefault(); closeMicGate(); });
 
 ui.mute.addEventListener("click", async () => {
   const call = activeCall;
@@ -935,17 +1106,17 @@ ui.mute.addEventListener("click", async () => {
 });
 
 ui["source-language"].addEventListener("change", () => {
-  const source = ui["source-language"].value;
-  if (!activeCall?.guestLanguage && source === ui["target-language"].value) {
-    ui["target-language"].value = alternateLanguage(source);
-  }
+  if (activeCall?.membership) storeMembership(activeCall.membership);
   updateLanguages();
   updateSpeech();
   if (activeCall) void publishLanguage(activeCall);
 });
 ui["target-language"].addEventListener("change", () => {
+  if (activeCall?.membership) storeMembership(activeCall.membership);
+  activeCall?.speech?.clearAudio();
   updateLanguages();
-  updateSpeech();
+  applyAudioMode();
+  if (activeCall) void publishLanguage(activeCall);
 });
 ui["language-mode"].addEventListener("change", () => {
   updateLanguages();
@@ -958,7 +1129,7 @@ ui["save-glossary"].addEventListener("click", saveGlossary);
 ui["test-microphone"].addEventListener("click", () => void performMicrophoneTest());
 ui["test-speaker"].addEventListener("click", () => void performSpeakerTest());
 ui["test-voice"].addEventListener("click", () => void performVoiceTest());
-ui["microphone-device"].addEventListener("change", stopMicrophoneTest);
+ui["microphone-device"].addEventListener("change", () => { stopMicrophoneTest(); closeMicGate(); });
 ui["speaker-device"].addEventListener("change", () => {
   void Promise.all([ui["remote-audio"], ui["translated-audio"]].map(applySpeaker)).catch(() => {
     ui["device-status"].textContent = "The selected speaker could not be opened.";
@@ -988,16 +1159,10 @@ ui["copy-link"].addEventListener("click", async () => {
 });
 
 window.addEventListener("pagehide", () => {
+  closeMicGate();
   const call = activeCall;
   if (!call) return;
   activeCall = null;
-  if (call.membership) {
-    void roomAction(
-      call.membership.role === "host" ? "end" : "leave",
-      membershipData(call),
-      { keepalive: true },
-    ).catch(() => {});
-  }
   call.speech?.close();
   call.mic?.stop();
   void call.room.disconnect().catch(() => {});
@@ -1006,11 +1171,20 @@ window.addEventListener("pagehide", () => {
 async function checkInvitation() {
   const hash = new URLSearchParams(location.hash.slice(1));
   const invite = hash.get("invite");
+  if (location.pathname === "/call" && !invite) {
+    try {
+      const prior = JSON.parse(sessionStorage.getItem(recoveryKey));
+      if (prior?.room && prior.session && ["host", "guest"].includes(prior.role)) {
+        resumeMembership = prior;
+        setPage();
+        return;
+      }
+    } catch { /* Missing or malformed recovery information. */ }
+  }
   const invitationRoute = location.pathname === "/call" || hash.has("room") || invite;
   if (!invitationRoute) return;
   if (!invitationPattern.test(invite ?? "")) {
-    history.replaceState(null, "", "/");
-    showNotice("This invitation is invalid or has expired. Start a new call from the dashboard.");
+    showInvalidInvite("This invitation is invalid or has expired.");
     return;
   }
   try {
@@ -1018,11 +1192,20 @@ async function checkInvitation() {
     pendingInvite = invite;
     setPage(true);
   } catch (error) {
-    history.replaceState(null, "", "/");
-    showNotice([404, 410].includes(error.status)
+    showInvalidInvite([404, 410].includes(error.status)
       ? "This invitation expired or the call has ended. Start a new call from the dashboard."
       : "Couldn’t verify this invitation. Open it again when the call service is available.");
   }
+}
+
+function showInvalidInvite(message) {
+  inviteBlocked = true;
+  ui["page-title"].textContent = "Invitation unavailable";
+  ui["room-status"].textContent = message;
+  ui.join.hidden = true;
+  ui["return-dashboard"].hidden = false;
+  toggleJoin();
+  showNotice(message);
 }
 
 await checkInvitation();
@@ -1043,8 +1226,8 @@ try {
     ui["glossary-status"].textContent = "Glossary terms are available with the local speech worker.";
   }
   const options = data.languages.map(({ code, label }) => ({ value: code, label }));
-  selectOptions(ui["source-language"], options, pendingInvite ? "es" : "en");
-  selectOptions(ui["target-language"], options, alternateLanguage(ui["source-language"].value));
+  selectOptions(ui["source-language"], options, resumeMembership?.spoken ?? resumeMembership?.language ?? (pendingInvite ? "es" : "en"));
+  selectOptions(ui["target-language"], options, resumeMembership?.listening ?? ui["source-language"].value);
   ui["source-language"].disabled = false;
   updateLanguages();
   toggleJoin();

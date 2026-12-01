@@ -53,3 +53,10 @@
 ## V2.2 baseline
 - Branched `feature/voicebridge-v2.2` from `61b6d0b`. The owner reports guest captions reach the host while original guest audio is silent. Captions and original RTP have separate paths.
 - V2.1 couples partner spoken language to translation target and explicitly revokes the session on pagehide. The next checkpoint separates preferences, checks microphone audio before joining, and enables same-session recovery without weakening invitations.
+
+## V2.2 media and recovery checkpoint
+- Baseline checkpoint `987ad36`. GitHub returned 403 for the new branch. Continued locally and preserved the baseline branch.
+- Implemented the microphone/speaker preflight and reuse of the verified track, direct attachment of subscribed original audio, independent spoken and listening preferences, recipient-language filtering, automatic translated-only playback, original-only and combined modes, and same-tab session recovery after reload. V2.1 ended or revoked membership on pagehide. That finding explains reload loss, while the physical one-way audio root cause remains open.
+- Updated `public/`, `rooms.mjs`, `server.mjs`, and tests. New migration `202612010001_room_recovery.sql` opts V2.2 rooms into 60-minute invitations and a five-minute heartbeat lease. V2.1 keeps its previous policy.
+- Thirteen Node tests, production build, and four Chromium speaker/recipient cases passed using actual local LiveKit and injected speech. The browser run covered silent preflight gating, distinct playback modes, simulated signal loss, same-session reload, invitation replay, and original fallback. Local PostgreSQL verified both lease policies and ACLs.
+- Next: validate shaped-network transport and publish a recovery bundle. Hosted deployment still needs GitHub write access and a connected Vercel project.

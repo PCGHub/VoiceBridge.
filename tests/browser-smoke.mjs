@@ -176,6 +176,18 @@ async function playAndMeasure({ sender, receiver, direction, language, original,
   }, utterance.beganAt);
 }
 
+async function verifyMicrophone(page, language) {
+  await page.locator('#consent').check();
+  await page.locator('#mic-dialog[open]').waitFor();
+  assert.ok(await page.locator('#join').isDisabled());
+  await page.locator('#mic-request').click();
+  await page.locator('#mic-dialog-status').getByText('Speak and watch the input meter.').waitFor();
+  assert.ok(await page.locator('#mic-confirm').isDisabled(), 'silence must not verify the microphone');
+  const utterance = await page.evaluate(code => window.voiceBridgeTest.play(code), language);
+  await page.locator('#mic-confirm').click();
+  await page.waitForFunction(end => performance.timeOrigin + performance.now() > end + 350, utterance.endedAt);
+}
+
 try {
   const hostContext = await browser.newContext({
     ...(engine === 'chromium' && { permissions: ['microphone', 'clipboard-read', 'clipboard-write'] }),
@@ -202,8 +214,8 @@ try {
   assert.equal(await host.locator('#join').isDisabled(), true, 'joining requires consent');
   await host.locator('#language-mode').selectOption('manual');
   await host.locator('#source-language').selectOption('en');
-  await host.locator('#target-language').selectOption('es');
-  await host.locator('#consent').check();
+  await host.locator('#target-language').selectOption('en');
+  await verifyMicrophone(host, 'en');
   await host.locator('#join').click();
   await host.waitForFunction(() => {
     const url = new URL(document.getElementById('invite-link').value || location.href);
@@ -221,9 +233,9 @@ try {
   await guest.locator('#source-language option').first().waitFor({ state: 'attached' });
   await guest.locator('#language-mode').selectOption('auto');
   await guest.locator('#source-language').selectOption('es');
-  await guest.locator('#target-language').selectOption('en');
+  await guest.locator('#target-language').selectOption('es');
   assert.equal(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  await guest.locator('#consent').check();
+  await verifyMicrophone(guest, 'es');
   const admission = waitForRoomAction(guest, 'join');
   await guest.locator('#join').click();
   const joined = await admission;
@@ -239,7 +251,7 @@ try {
   const third = await guestContext.newPage();
   await setUp(third, 'third');
   await third.goto(invite);
-  await third.locator('#consent').check();
+  await verifyMicrophone(third, 'es');
   const fullRoom = waitForRoomAction(third, 'join');
   await third.locator('#join').click();
   assert.equal((await fullRoom).status(), 409, 'a third participant must be refused');
@@ -253,7 +265,16 @@ try {
     await playAndMeasure({ sender, receiver, language, direction: `${role} ${language}→${english ? 'es' : 'en'}`,
       original: english ? /good morning/i : /buenos días/i,
       translation: english ? /buenos días/i : /good morning/i, samples });
-    assert.equal(await receiver.locator('#remote-audio').evaluate(el => el.muted), false);
+    assert.equal(await receiver.locator('#remote-audio').evaluate(el => el.muted), true);
+    await receiver.locator('#audio-mode').selectOption('original');
+    await receiver.waitForFunction(() => {
+      const original = document.getElementById('remote-audio');
+      return !original.muted && !original.paused && document.getElementById('translated-audio').muted;
+    });
+    await receiver.locator('#audio-mode').selectOption('both');
+    await receiver.waitForFunction(() => !document.getElementById('remote-audio').muted
+      && !document.getElementById('translated-audio').muted);
+    await receiver.locator('#audio-mode').selectOption('auto');
     await receiver.locator('#mute').click();
     await receiver.locator('#mute[aria-pressed="false"]').waitFor();
   };
@@ -265,8 +286,8 @@ try {
   }
   await host.locator('#source-language').selectOption('es');
   await guest.locator('#source-language').selectOption('en');
-  await host.waitForFunction(() => document.getElementById('target-language').value === 'en');
-  await guest.waitForFunction(() => document.getElementById('target-language').value === 'es');
+  await host.locator('#target-language').selectOption('es');
+  await guest.locator('#target-language').selectOption('en');
   for (let index = 0; index < runs; index++) {
     await measure(host, guest, 'host', 'es');
     await measure(guest, host, 'guest', 'en');
@@ -286,7 +307,7 @@ try {
       status: 503, contentType: 'application/json', body: '{"error":"Controlled outage"}',
     }), { times: 1 });
     await guest.evaluate(() => window.voiceBridgeTest.play('en'));
-    await guest.waitForFunction(() => document.getElementById('audio-mode').value === 'original');
+    await guest.waitForFunction(() => !document.getElementById('remote-audio').muted);
     await guest.waitForFunction(() => !document.getElementById('remote-audio').muted);
     await Promise.all([host, guest].map(waitForLiveMedia));
   }
@@ -309,6 +330,14 @@ try {
   assert.ok(guestSignals.length > originalSocketCount, 'LiveKit reconnect opens a new signal connection');
   await Promise.all([host, guest].map(waitForLiveMedia));
 
+  stage = 'recovering the same guest after reload';
+  await guest.reload();
+  await guest.getByRole('heading', { name: 'Reconnect to your call' }).waitFor();
+  assert.equal(await guest.locator('#target-language').inputValue(), 'en');
+  await verifyMicrophone(guest, 'en');
+  await guest.locator('#join').click();
+  await Promise.all([host, guest].map(waitForLiveMedia));
+
   stage = 'leaving and rejecting the prior app session';
   const departure = waitForRoomAction(guest, 'leave');
   await guest.locator('#leave').click();
@@ -325,7 +354,7 @@ try {
   const redeemed = waitForRoomAction(guest, 'check');
   await guest.goto(invite);
   assert.equal((await redeemed).status(), 410);
-  await guest.waitForURL(new URL('/', base).href);
+  await guest.getByRole('heading', { name: 'Invitation unavailable' }).waitFor();
   const termination = waitForRoomAction(host, 'end');
   await host.locator('#leave').click();
   assert.ok((await termination).ok());
@@ -334,7 +363,7 @@ try {
   const closedRoom = waitForRoomAction(ended, 'check');
   await ended.goto(invite);
   assert.equal((await closedRoom).status(), 410, 'an ended invitation cannot be reused');
-  await ended.waitForURL(new URL('/', base).href);
+  await ended.getByRole('heading', { name: 'Invitation unavailable' }).waitFor();
 
   assert.deepEqual(errors, []);
   console.table(samples);

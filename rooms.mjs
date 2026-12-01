@@ -5,8 +5,8 @@ import { DatabaseSync } from 'node:sqlite'
 
 export const heartbeatSeconds = 20
 export const tokenSeconds = 45
-const leaseMs = 75_000
-const inviteMs = 30 * 60_000
+const leaseMs = 300_000
+const inviteMs = 60 * 60_000
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const capability = /^[A-Za-z0-9_-]{43}$/
 
