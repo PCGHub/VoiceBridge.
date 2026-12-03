@@ -1,3 +1,4 @@
+import {readRequest} from '../identity/read-request.mjs';
 import {AccessToken,TrackSource} from 'livekit-server-sdk';
 export default async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/json');
@@ -12,7 +13,7 @@ export default async function handler(req,res){
  if(!u.ok)return send(401,{error:'Unauthorized'});
  const user=await u.json();
  if(!user.id||user.is_anonymous||!(user.email_confirmed_at||user.phone_confirmed_at))return send(401,{error:'Verified account required'});
- const input=typeof req.body==='string'?JSON.parse(req.body):req.body;
+ let input;try{input=await readRequest(req);}catch{return send(400,{error:'Invalid request'});}
  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input?.id||''))return send(400,{error:'Invalid call'});
  const endpoint=new URL('/rest/v1/v3_calls',base);
  endpoint.searchParams.set('id','eq.'+input.id);endpoint.searchParams.set('state','eq.accepted');
