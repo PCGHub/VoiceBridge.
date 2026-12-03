@@ -3,11 +3,7 @@ const input=document.getElementById("pun"),status=document.getElementById("statu
 document.querySelectorAll("[data-digit]").forEach(b=>b.addEventListener("click",()=>{if(input.value.length<25)input.value+=b.dataset.digit;input.focus()}));
 document.getElementById("clear").addEventListener("click",()=>{input.value="";status.textContent="This preview cannot place calls.";status.classList.remove("error");input.focus()});
 document.getElementById("backspace").addEventListener("click",()=>{input.value=input.value.slice(0,-1);input.focus()});
-document.getElementById("check").addEventListener("click",()=>{
-const n=input.value.replace(/[\s-]/g,"");
-if(!/^\d{10}$/.test(n)){status.textContent="Enter exactly 10 digits; country codes and dialing symbols are not yet supported. No call placed.";status.classList.add("error");return}
-status.classList.remove("error");status.textContent="Valid 10-digit PUN format. Recipient lookup and live calling are not yet connected.";
-});
+document.getElementById("check").addEventListener("click",()=>callAction({action:"dial",pun:input.value}));
 const messages={Recents:"Call history will appear after authenticated calling is available.",Contacts:"Verified contacts will appear after registration and privacy controls are built.",Messages:"In-app messages and verification codes are planned; external SMS is not supported.",Identity:"Permanent PUN assignment will require verified registration."};
 document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll("[data-tab]").forEach(t=>t.setAttribute("aria-pressed",String(t===b)));document.getElementById("tabStatus").textContent=messages[b.dataset.tab]}));
 
@@ -26,19 +22,70 @@ async function auth(mode){
  const data=await r.json();
  if(mode==='signup'){accountStatus.textContent='Check your email for confirmation, then sign in.';return;}
  if(!data.access_token)throw Error('Sign in failed.');
- session={token:data.access_token,url,key};
+ session={token:data.access_token,url,key,userId:data.user?.id};
  const identity=await fetch('/api/identity',{method:'POST',headers:{Authorization:'Bearer '+session.token}});
  if(!identity.ok)throw Error('PUN assignment unavailable. Confirm your email and retry.');
  const {pun}=await identity.json();
  document.querySelector('.identity').textContent=pun;
- accountStatus.textContent='Signed in. Your permanent PUN is assigned.';
+ accountStatus.textContent='Signed in. Your permanent PUN is assigned.'; refreshCalls();
  }catch(e){accountStatus.textContent=e.message;}
 }
 account.addEventListener('submit',e=>{e.preventDefault();auth('login')});
 document.getElementById('register').addEventListener('click',()=>auth('signup'));
 document.getElementById('logout').addEventListener('click',async()=>{
- const old=session;session=null;
+ const old=session;session=null; disconnectMedia(); document.getElementById("callList").replaceChildren();
  document.querySelector('.identity').textContent='Sign in to receive your PUN';
  accountStatus.textContent='Signed out locally.';
  if(old)try{const r=await fetch(new URL('/auth/v1/logout',old.url),{method:'POST',headers:{apikey:old.key,Authorization:'Bearer '+old.token}});if(!r.ok)throw Error();accountStatus.textContent='Signed out.';}catch{accountStatus.textContent='Signed out locally; server revocation not confirmed.';}
 });
+
+let room=null, mediaId=null, joining=false, polling=false, audioContext=null, lastRing=null;
+const callStatus=document.getElementById('callStatus'), callList=document.getElementById('callList');
+async function requestCall(path,body){
+ if(!session)throw Error('Sign in first.');
+ const r=await fetch(path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+session.token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+ const data=await r.json();if(!r.ok)throw Error(data.error||'Call unavailable');return data;
+}
+function disconnectMedia(){const old=room;room=null;mediaId=null;if(old)old.disconnect();document.getElementById('remoteAudio').replaceChildren();}
+async function joinMedia(id){
+ if(joining||mediaId===id)return;
+ joining=true;
+ try{
+ disconnectMedia();
+ const data=await requestCall('/api/direct-media',{id});
+ if(!session) return;
+ const lk=window.LivekitClient;if(!lk)throw Error('Audio SDK unavailable');
+ const next=new lk.Room({adaptiveStream:true});room=next;
+ next.on(lk.RoomEvent.TrackSubscribed,track=>{if(track.kind==='audio')document.getElementById('remoteAudio').append(track.attach());});
+ next.on(lk.RoomEvent.TrackUnsubscribed,track=>track.detach().forEach(el=>el.remove()));
+ await next.connect(data.url,data.token);
+ await next.localParticipant.setMicrophoneEnabled(true);
+ await next.startAudio().catch(()=>{});
+ mediaId=id;callStatus.textContent='Voice connected. Enable audio if playback is blocked.';
+ }catch(e){disconnectMedia();callStatus.textContent=e.message;}finally{joining=false;}
+}
+document.getElementById('enableAudio').addEventListener('click',async()=>{
+ try{audioContext ||= new AudioContext();await audioContext.resume();if(room)await room.startAudio();callStatus.textContent='Audio enabled.';}catch{callStatus.textContent='Audio permission unavailable.';}
+});
+function ring(id){if(lastRing===id||!audioContext||audioContext.state!=='running')return;lastRing=id;const o=audioContext.createOscillator(),g=audioContext.createGain();g.gain.value=.08;o.frequency.value=440;o.connect(g).connect(audioContext.destination);o.start();o.stop(audioContext.currentTime+.5);}
+async function callAction(body){
+ try{await requestCall('/api/direct-calls',body);if(body.action==='end')disconnectMedia();await refreshCalls();}catch(e){callStatus.textContent=e.message;}
+}
+async function refreshCalls(){
+ if(!session||polling)return;polling=true;const current=session;
+ try{
+ const {calls}=await requestCall('/api/direct-calls');if(session!==current)return;
+ callList.replaceChildren();
+ for(const c of calls){
+ const incoming=c.recipient_id===session.userId;
+ const line=document.createElement('p');line.textContent=(incoming?'Incoming':'Outgoing')+' · '+c.state+' · '+new Date(c.created_at).toLocaleString();
+ const add=(label,action)=>{const b=document.createElement('button');b.textContent=label;b.addEventListener('click',()=>callAction({id:c.id,action}));line.append(' ',b);};
+ if(c.state==='ringing'){if(incoming){add('Accept','accept');add('Decline','decline');ring(c.id);}else add('Cancel','cancel');}
+ if(c.state==='accepted')add('End','end');
+ callList.append(line);
+ }
+ const active=calls.find(c=>c.state==='accepted');
+ if(active){if(mediaId!==active.id&&!joining)await joinMedia(active.id);}else if(room&&!joining)disconnectMedia();
+ }catch(e){callStatus.textContent=e.message;}finally{polling=false;}
+}
+setInterval(refreshCalls,3000);
