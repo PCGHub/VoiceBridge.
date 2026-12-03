@@ -24,6 +24,9 @@ The workspace could read GitHub statuses and CI history. Requests to the Vercel 
 | `SUPABASE_PUBLISHABLE_KEY` or `SUPABASE_ANON_KEY` | Public key for sign-in and the browser SDK. Configure allowed auth redirect URLs for the preview origin. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-side access for V3 state transitions and V2.2 room RPCs. Store in Preview secrets. |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Existing LiveKit media configuration. Store both key and secret in server settings. |
+| `LIVEKIT_STRICT_ADMISSION` | Set to `1` for V3 preview only after proving the provider rejects raw unexpired tokens after the room is deleted. Hosted direct calls otherwise stay disabled. |
+| `ENABLE_V3_SWEEP` | Set to `1` after the call lifecycle migration to include direct calls in the existing authenticated maintenance endpoint. |
+| `INTERNAL_VERIFICATION_SECRET`, `INTERNAL_VERIFICATION_ISSUER_TOKEN` | Separate, server-only internal OTP protection and issuer credentials. Leave unset to disable verification until configured. |
 | `PUBLIC_ORIGIN` | Exact HTTPS preview origin for same-origin checks on applicable APIs. |
 | `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION` | Existing speech credentials and region. Check SKU and usage limits through the provider. |
 | `ENABLE_V3_MULTILINGUAL` | Keep unset while validating normal calls. Enable `1` only on the preview for direct bilingual acceptance tests. |

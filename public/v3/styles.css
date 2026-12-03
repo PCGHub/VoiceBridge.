@@ -121,7 +121,7 @@ button.danger:hover:not(:disabled) { background: #56332a; }
 .translation:hover { background: #253c2b; }
 .translation strong, .translation small { display: block; }
 .translation small { color: var(--muted); margin-top: 3px; }
-.translation-mark { width: 36px; height: 36px; flex: none; border-radius: 9px; background: #2e4c32; color: var(--accent); display: grid; place-items: center; font: 650 14px/1 monospace; }
+.translation-mark { order: -1; width: 36px; height: 36px; flex: none; border-radius: 9px; background: #2e4c32; color: var(--accent); display: grid; place-items: center; font: 650 14px/1 monospace; }
 .translation-arrow { margin-left: auto; color: var(--accent); font-size: 18px; }
 .foot { color: var(--muted); font-size: 11px; line-height: 1.5; margin-top: 16px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

@@ -127,7 +127,8 @@ async function request(path, body, { retry = true } = {}) {
 }
 
 function setAuthControls() {
-  for (const key of ["sign-in", "register", "forgot-password", "logout", "cancel-recovery"]) {
+  for (const key of ["sign-in", "register", "forgot-password", "logout", "cancel-recovery", "email", "password",
+    "reset-password-new", "reset-password-confirm"]) {
     ui[key].disabled = !auth || authBusy;
   }
   ui["reset-password-form"].querySelector("[type=submit]").disabled = !auth || authBusy;
@@ -192,6 +193,7 @@ function setSignedOut() {
   }
   messageState = createMessageState();
   ui.dashboard.hidden = true;
+  ui.dashboard.inert = false;
   ui["sign-in-panel"].hidden = false;
   ui["identity-pun"].textContent = "—";
   ui["profile-pun"].textContent = "";
@@ -223,7 +225,7 @@ async function recognizeSession(next) {
   profileRequest = pending;
   try {
     textStatus(ui.accountStatus, "Restoring your PCGH number…");
-    const { pun } = await request("/api/identity", {});
+    const { pun } = await request("/api/identity", { action: "assign" });
     if (profileRequest !== pending || session?.user?.id !== id || recoveryMode || possibleRecovery) return;
     if (!/^[1-9][0-9]{9}$/.test(pun ?? "")) throw new Error("VoiceBridge did not return a valid PCGH number.");
     profile = { userId: id, pun };
@@ -244,7 +246,7 @@ async function recognizeSession(next) {
     if (profileRequest !== pending || session?.user?.id !== id) return;
     await auth.signOut({ scope: "local" }).catch(() => {});
     setSignedOut();
-    textStatus(ui.accountStatus, "Your PCGH number could not be loaded. Confirm your email before signing in.", true);
+    textStatus(ui.accountStatus, "Your PCGH number could not be loaded. Confirm your email or try again later.", true);
   } finally {
     if (profileRequest === pending) profileRequest = null;
   }
@@ -313,10 +315,13 @@ async function completeRecovery(event) {
   try {
     const { error } = await auth.updateUser({ password });
     if (error) throw error;
-    await auth.signOut({ scope: "local" });
+    const result = await auth.signOut({ scope: "global" }).catch(() => ({ error: true }));
+    if (result.error) await auth.signOut({ scope: "local" }).catch(() => {});
     setSignedOut();
-    textStatus(ui.accountStatus, "Password updated. Sign in with your new password.");
-    ui["sign-in"].focus();
+    textStatus(ui.accountStatus, result.error
+      ? "Password updated. Sign in again. Sign-out on other devices could not be confirmed."
+      : "Password updated. Sign in with your new password.");
+    ui.email.focus();
   } catch {
     textStatus(ui.accountStatus, "The password could not be updated. Request another reset link if this one expired.", true);
   } finally {
@@ -329,6 +334,7 @@ async function signOut() {
   if (!auth || authBusy) return;
   authBusy = true;
   setAuthControls();
+  ui.dashboard.inert = true;
   const active = calls.find((call) => call.state === "accepted");
   const outgoing = calls.find((call) => call.state === "ringing" && call.caller_id === profile?.userId);
   disconnectMedia();
@@ -337,7 +343,7 @@ async function signOut() {
     await request("/api/direct-calls", { id: call.id, action: active ? "end" : "cancel" }).catch(() => {});
   }
   const result = await auth.signOut({ scope: "local" }).catch(() => ({ error: true }));
-  setSignedOut();
+  if (session || !ui.dashboard.hidden || recoveryMode) setSignedOut();
   authBusy = false;
   setAuthControls();
   textStatus(ui.accountStatus, result.error ? "Signed out here. Server revocation could not be confirmed." : "Signed out.");
@@ -417,7 +423,9 @@ function renderCalls() {
   const live = currentCall();
   document.querySelector(".workspace").toggleAttribute("data-call-present", liveCalls.length > 0);
   ui["active-call"].hidden = !live;
-  ui.check.disabled = callActionBusy || liveCalls.length > 0 || !navigator.onLine;
+  ui.check.disabled = callActionBusy || liveCalls.length > 0 || !navigator.onLine || config.directVoice === false;
+  ui["hang-up"].disabled = callActionBusy;
+  if (config.directVoice === false) textStatus(ui.status, "Direct calls are unavailable in this deployment.", true);
 
   for (const call of liveCalls) {
     const incoming = callDirection(call) === "Incoming";
@@ -470,8 +478,20 @@ function renderCalls() {
 
 async function callAction(body) {
   if (!profile || callActionBusy) return;
+  if (body.action === "end") {
+    clearMicrophoneConsent(body.id);
+    disconnectMedia();
+    textStatus(ui.callStatus, "Microphone stopped. Closing the call…");
+  }
   if (!navigator.onLine) {
-    textStatus(ui.callStatus, "Reconnect to the internet to update this call.", true);
+    const message = body.action === "end"
+      ? "Your microphone stopped. Reconnect to confirm the call ended."
+      : "Reconnect to the internet to update this call.";
+    textStatus(ui.callStatus, message, true);
+    if (body.action === "end") {
+      callListSignature = undefined;
+      renderCalls();
+    }
     return;
   }
   const owner = profile;
@@ -479,12 +499,11 @@ async function callAction(body) {
   callActionBusy = true;
   renderCalls();
   try {
-    const { call } = await request("/api/direct-calls", body);
+    const { call, mediaCleanupPending } = await request("/api/direct-calls", body);
     if (profile !== owner) return;
     if (["dial", "accept"].includes(body.action) && call?.id) allowMicrophone(call.id);
     if (body.action === "end") {
-      clearMicrophoneConsent(body.id);
-      disconnectMedia();
+      textStatus(ui.callStatus, mediaCleanupPending ? "Call ended. Media cleanup is still pending." : "Call ended.");
     }
     if (body.action === "dial") {
       ui.pun.value = "";
@@ -495,7 +514,10 @@ async function callAction(body) {
       syncMedia();
     }
   } catch (error) {
-    if (profile === owner) textStatus(body.action === "dial" ? ui.status : ui.callStatus, error.message, true);
+    if (profile === owner) {
+      const message = body.action === "end" ? `Your microphone stopped. ${error.message}` : error.message;
+      textStatus(body.action === "dial" ? ui.status : ui.callStatus, message, true);
+    }
   } finally {
     callActionBusy = false;
     renderCalls();
@@ -550,6 +572,7 @@ function disconnectMedia() {
   activeMedia = null;
   if (!media) return;
   clearInterval(media.heartbeat);
+  clearTimeout(media.bitrateTimer);
   media.translation?.close();
   void media.room.disconnect().catch(() => {});
   ui.remoteAudio.replaceChildren();
@@ -668,6 +691,25 @@ async function heartbeat(media, call) {
   }
 }
 
+function adjustAudioBitrate(media, quality) {
+  clearTimeout(media.bitrateTimer);
+  if (!["poor", "good", "excellent"].includes(quality)) return;
+  const maxBitrate = quality === "poor" ? 12_000 : 16_000;
+  media.bitrateTimer = setTimeout(async () => {
+    const sender = media.publication?.track?.sender;
+    if (activeMedia !== media || !sender?.getParameters || !sender.setParameters) return;
+    const parameters = sender.getParameters();
+    const encoding = parameters.encodings?.[0];
+    if (!encoding || encoding.maxBitrate === maxBitrate) return;
+    encoding.maxBitrate = maxBitrate;
+    try {
+      await sender.setParameters(parameters);
+    } catch {
+      // The original Opus preset remains active in browsers that reject runtime changes.
+    }
+  }, quality === "poor" ? 2000 : 8000);
+}
+
 async function joinMedia(call) {
   if (!profile || !liveKit || activeMedia || !navigator.onLine) return;
   const retry = callRetries?.id === call.id ? callRetries : { id: call.id, failures: 0, at: 0 };
@@ -698,6 +740,7 @@ async function joinMedia(call) {
     if (activeMedia !== media || participant !== room.localParticipant) return;
     const labels = { excellent: "Excellent", good: "Good", poor: "Poor", lost: "Connection lost", unknown: "Checking connection" };
     textStatus(ui["connection-quality"], labels[quality] ?? "Checking connection");
+    adjustAudioBitrate(media, quality);
   });
   room.on(liveKit.RoomEvent.Reconnecting, () => {
     if (activeMedia === media) {
@@ -732,10 +775,12 @@ async function joinMedia(call) {
     }
     const publication = await room.localParticipant.setMicrophoneEnabled(true);
     if (activeMedia !== media) return;
+    media.publication = publication;
     await room.startAudio().catch(() => {});
     if (activeMedia !== media) return;
     media.heartbeat = setInterval(() => void heartbeat(media, call).catch(() => {}), 30_000);
     callRetries = null;
+    adjustAudioBitrate(media, room.localParticipant.connectionQuality);
     ui["mute-call"].disabled = false;
     textStatus(ui.callStatus, room.canPlaybackAudio ? "Voice connected." : "Select Enable ringing and audio to hear the call.");
     if (call.mode === "multilingual") void connectTranslation(media, call, publication?.track?.mediaStreamTrack);
@@ -764,8 +809,8 @@ async function refreshCalls() {
   try {
     const data = await request("/api/direct-calls");
     if (profile !== owner) return;
+    if (!Array.isArray(data.calls)) throw new Error("Call history is unavailable.");
     calls = data.calls;
-    if (!Array.isArray(calls)) throw new Error("Call history is unavailable.");
     const ids = new Set(calls.filter((call) => activeStates.has(call.state)).map(({ id }) => id));
     for (const id of currentlyConsented) if (!ids.has(id)) clearMicrophoneConsent(id);
     for (const id of ringSeen) if (!ids.has(id)) ringSeen.delete(id);
@@ -1116,15 +1161,20 @@ try {
   ({ auth, config } = await loadAuth());
   setAuthControls();
   auth.onAuthStateChange((event, next) => {
-    setTimeout(() => {
-      if (event === "PASSWORD_RECOVERY") {
-        session = next;
-        showRecovery();
-        clearAccountCallback();
-      } else if (event === "SIGNED_OUT") {
-        setSignedOut();
-      } else {
-        void recognizeSession(next);
+    setTimeout(async () => {
+      try {
+        const { data } = await auth.getSession();
+        const local = data.session;
+        if (event === "PASSWORD_RECOVERY" && local && next?.user?.id === local.user?.id
+          && (callback.recovery || callback.code || callback.tokenHash)) {
+          session = local;
+          showRecovery();
+          clearAccountCallback();
+        } else {
+          await recognizeSession(local);
+        }
+      } catch {
+        textStatus(ui.accountStatus, "Unable to restore your session. Try signing in again.", true);
       }
     }, 0);
   });
@@ -1140,8 +1190,9 @@ try {
       showRecovery();
     }
   } else {
+    const { error: initializationError } = await auth.initialize();
     const { data } = await auth.getSession();
-    if (callback.error || (callback.recovery && !data.session)) {
+    if (callback.error || (callback.recovery && (!callback.code || !data.session || initializationError))) {
       possibleRecovery = false;
       textStatus(ui.accountStatus, "This reset link is invalid or expired. Request a new link in this browser.", true);
     } else if (!data.session && !callback.recovery) {

@@ -763,6 +763,16 @@ export function createVoiceBridge(options) {
       const route = routes.get(pathname)
       if (route) return await route(request, response)
       for (const [name, value] of Object.entries(responseHeaders)) response.setHeader(name, value)
+      if ((pathname === '/v3' || pathname === '/v3/' || pathname === '/v3/index.html')
+        && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
+        try {
+          const authOrigin = new URL(process.env.SUPABASE_URL)
+          if (authOrigin.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(authOrigin.hostname)) {
+            response.setHeader('Content-Security-Policy', responseHeaders['Content-Security-Policy']
+              .replace('connect-src', `connect-src ${authOrigin.origin}`))
+          }
+        } catch { /* No local auth origin configured. */ }
+      }
       if (!['GET', 'HEAD'].includes(request.method)) throw new HttpError(405, 'Use GET.')
       if (pathname === '/health') return sendJson(response, 200, { status: 'ok' })
       const file = staticFiles.get(pathname)

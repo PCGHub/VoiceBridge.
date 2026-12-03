@@ -3,7 +3,10 @@ import { supabaseOrigin, supabaseServiceHeaders } from './auth.mjs'
 
 export const callIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const directRoomName = id => `v3-${id}`
-export const directMediaEnabled = () => process.env.VERCEL !== '1' || process.env.LIVEKIT_STRICT_ADMISSION === '1'
+export const directMediaEnabled = () => Boolean(
+  process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET
+  && (process.env.VERCEL !== '1' || process.env.LIVEKIT_STRICT_ADMISSION === '1'),
+)
 export const directMultilingualEnabled = () => process.env.ENABLE_V3_MULTILINGUAL === '1'
   && Boolean(process.env.AZURE_SPEECH_KEY && process.env.AZURE_SPEECH_REGION)
 
