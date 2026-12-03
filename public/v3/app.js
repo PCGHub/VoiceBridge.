@@ -194,6 +194,7 @@ function setSignedOut() {
   messageState = createMessageState();
   ui.dashboard.hidden = true;
   ui.dashboard.inert = false;
+  document.body.removeAttribute("data-signed-in");
   ui["sign-in-panel"].hidden = false;
   ui["identity-pun"].textContent = "—";
   ui["profile-pun"].textContent = "";
@@ -234,6 +235,7 @@ async function recognizeSession(next) {
     ui["profile-email"].textContent = session.user.email ?? "";
     ui["sign-in-panel"].hidden = true;
     ui.dashboard.hidden = false;
+    document.body.setAttribute("data-signed-in", "");
     ui["call-mode"].querySelector('[value="multilingual"]').disabled = !config.directMultilingual;
     ui["share-pun"].hidden = typeof navigator.share !== "function";
     ui["enable-notifications"].hidden = !window.Notification || Notification.permission !== "default";
@@ -1123,7 +1125,11 @@ ui["enable-notifications"].addEventListener("click", async () => {
   }
 });
 
-document.querySelectorAll("[data-tab]").forEach((control) => control.addEventListener("click", () => setTabs(control.dataset.tab)));
+document.querySelectorAll("[data-tab]").forEach((control) => control.addEventListener("click", () => {
+  const tab = control.dataset.tab;
+  setTabs(tab);
+  if (window.matchMedia("(max-width: 660px)").matches) tabPanels[tab].scrollIntoView({ block: "start" });
+}));
 ui["contact-form"].addEventListener("submit", (event) => void addContact(event));
 ui.messageForm.addEventListener("submit", (event) => void sendMessage(event));
 ui["older-messages"].addEventListener("click", () => void refreshMessages(true));
