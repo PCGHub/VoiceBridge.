@@ -24,21 +24,23 @@ export default async function handler(req, res) {
     const { url, apiKey, secret, client } = directProvider()
     const name = directRoomName(input.id)
     const room = await client.createRoom({ name, maxParticipants: 2, emptyTimeout: 120, departureTimeout: 120 })
-    const confirm = await runDirectCall(user.id, 'media', { id: input.id })
-    if (confirm.code !== 'ok') {
-      // If a server-side end raced with provisioning, remove the late room.
-      await cleanDirectRooms([input.id], { provider: client })
-      return send(403, { error: 'Call ended' })
-    }
     if (room.maxParticipants !== 2) return send(503, { error: 'Media capacity cannot be guaranteed' })
 
+    // Sign before the final authoritative state check. A concurrent termination
+    // can then revoke this credential even if the HTTP response arrives late.
     const access = new AccessToken(apiKey, secret, { identity: user.id, ttl: '45s' })
     access.addGrant({
       roomJoin: true, room: name, canPublish: true, canSubscribe: true,
-      canPublishData: confirm.call.mode === 'multilingual' && directMultilingualEnabled(),
+      canPublishData: state.call.mode === 'multilingual' && directMultilingualEnabled(),
       canPublishSources: [TrackSource.MICROPHONE],
     })
-    return send(200, { url, token: await access.toJwt() })
+    const token = await access.toJwt()
+    const confirm = await runDirectCall(user.id, 'media', { id: input.id })
+    if (confirm.code !== 'ok') {
+      await cleanDirectRooms([input.id], { provider: client })
+      return send(403, { error: 'Call ended' })
+    }
+    return send(200, { url, token })
   } catch (error) {
     if (error instanceof AuthError) return send(error.status, { error: error.message })
     return send(503, { error: 'Media unavailable' })
