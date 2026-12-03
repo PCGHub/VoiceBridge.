@@ -4,8 +4,8 @@ document.querySelectorAll("[data-digit]").forEach(b=>b.addEventListener("click",
 document.getElementById("clear").addEventListener("click",()=>{input.value="";status.textContent="This preview cannot place calls.";status.classList.remove("error");input.focus()});
 document.getElementById("backspace").addEventListener("click",()=>{input.value=input.value.slice(0,-1);input.focus()});
 document.getElementById("check").addEventListener("click",()=>callAction({action:"dial",pun:input.value}));
-const messages={Recents:"Call history will appear after authenticated calling is available.",Contacts:"Verified contacts will appear after registration and privacy controls are built.",Messages:"In-app messages and verification codes are planned; external SMS is not supported.",Identity:"Permanent PUN assignment will require verified registration."};
-document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll("[data-tab]").forEach(t=>t.setAttribute("aria-pressed",String(t===b)));document.getElementById("tabStatus").textContent=messages[b.dataset.tab]}));
+const messages={Recents:"Call history will appear after authenticated calling is available.",Contacts:"Verified contacts will appear after registration and privacy controls are built.",Messages:"Private PCGH messages. External SMS is not supported.",Identity:"Permanent PUN assignment will require verified registration."};
+document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll("[data-tab]").forEach(t=>t.setAttribute("aria-pressed",String(t===b)));document.getElementById("tabStatus").textContent=messages[b.dataset.tab];document.getElementById("messagePanel").hidden=b.dataset.tab!=="Messages";if(b.dataset.tab==="Messages")refreshMessages()}));
 
 const account=document.getElementById('account'), accountStatus=document.getElementById('accountStatus');
 let session=null;
@@ -27,13 +27,13 @@ async function auth(mode){
  if(!identity.ok)throw Error('PUN assignment unavailable. Confirm your email and retry.');
  const {pun}=await identity.json();
  document.querySelector('.identity').textContent=pun;
- accountStatus.textContent='Signed in. Your permanent PUN is assigned.'; refreshCalls();
+ accountStatus.textContent='Signed in. Your permanent PUN is assigned.'; refreshCalls();refreshMessages();
  }catch(e){accountStatus.textContent=e.message;}
 }
 account.addEventListener('submit',e=>{e.preventDefault();auth('login')});
 document.getElementById('register').addEventListener('click',()=>auth('signup'));
 document.getElementById('logout').addEventListener('click',async()=>{
- const old=session;session=null; disconnectMedia(); document.getElementById("callList").replaceChildren();
+ const old=session;session=null;document.getElementById("messageList").replaceChildren();document.getElementById("messageBody").value="";document.getElementById("messageStatus").textContent="Signed out."; disconnectMedia(); document.getElementById("callList").replaceChildren();
  document.querySelector('.identity').textContent='Sign in to receive your PUN';
  accountStatus.textContent='Signed out locally.';
  if(old)try{const r=await fetch(new URL('/auth/v1/logout',old.url),{method:'POST',headers:{apikey:old.key,Authorization:'Bearer '+old.token}});if(!r.ok)throw Error();accountStatus.textContent='Signed out.';}catch{accountStatus.textContent='Signed out locally; server revocation not confirmed.';}
@@ -107,3 +107,20 @@ window.addEventListener('online',()=>refreshCalls());
 window.addEventListener('offline',()=>{callStatus.textContent='Network unavailable. Waiting for connection.';});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCalls();});
 setTimeout(pollLoop,3000);
+
+let messageBusy=false;
+async function refreshMessages(){
+ if(!session||messageBusy||document.getElementById('messagePanel').hidden)return;
+ const owner=session;messageBusy=true;
+ try{
+ const {messages}=await requestCall('/api/messages');if(owner!==session)return;
+ const list=document.getElementById('messageList');list.replaceChildren();
+ for(const m of messages){const item=document.createElement('article'),heading=document.createElement('strong'),body=document.createElement('p');heading.textContent=(m.direction==='incoming'?'From ':'To ')+(m.peerPun||'Unknown')+' · '+new Date(m.created_at).toLocaleString();body.textContent=m.body;item.append(heading,body);list.append(item);}
+ document.getElementById('messageStatus').textContent=messages.length?'Latest messages':'No messages yet.';
+ }catch(e){if(owner===session)document.getElementById('messageStatus').textContent=e.message;}finally{messageBusy=false;}
+}
+document.getElementById('messageForm').addEventListener('submit',async e=>{
+ e.preventDefault();const owner=session,button=e.currentTarget.querySelector('button');button.disabled=true;
+ try{await requestCall('/api/messages',{pun:document.getElementById('messagePun').value,body:document.getElementById('messageBody').value});if(owner!==session)return;document.getElementById('messageBody').value='';await refreshMessages();}catch(e){if(owner===session)document.getElementById('messageStatus').textContent=e.message;}finally{button.disabled=false;}
+});
+setInterval(()=>{if(navigator.onLine&&!document.hidden)refreshMessages();},5000);
