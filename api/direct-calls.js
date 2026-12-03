@@ -27,13 +27,16 @@ export default async function handler(req,res){
  const input=typeof req.body==='string'?JSON.parse(req.body):req.body;
  if(!input||typeof input!=='object')return send(400,{error:'Invalid request'});
  if(input.action==='dial'){
+ const mode=input.mode??'normal';
+ if(!['normal','multilingual'].includes(mode))return send(400,{error:'Invalid call mode'});
+ if(mode==='multilingual')return send(503,{error:'Direct translation is not enabled yet. Use the existing multilingual workspace.'});
  const pun=normalizePun(input.pun,['1','234','44','91','27','33','49','61','971','974']);
  if(!pun)return send(400,{error:'Invalid PUN'});
  const [own]=await db('v3_identities',{user_id:'eq.'+user.id,select:'user_id'});
  if(!own)return send(403,{error:'PUN required'});
  const [peer]=await db('v3_identities',{pun:'eq.'+pun,select:'user_id'});
  if(!peer||peer.user_id===user.id)return send(404,{error:'Recipient unavailable'});
- const [call]=await db('v3_calls',{},'POST',{caller_id:user.id,recipient_id:peer.user_id});
+ const [call]=await db('v3_calls',{},'POST',{caller_id:user.id,recipient_id:peer.user_id,mode});
  return send(201,{call});
  }
  if(!/^[0-9a-f-]{36}$/i.test(input.id||''))return send(400,{error:'Invalid call'});
