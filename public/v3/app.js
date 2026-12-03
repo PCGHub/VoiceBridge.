@@ -23,6 +23,8 @@ let authBusy = false;
 let calls = [];
 let contactList = [];
 let selectedTab = "Recents";
+let showAllRecent = false;
+let callingReady = false;
 let callPoll;
 let callPollOwner;
 let callActionBusy = false;
@@ -180,6 +182,9 @@ function saveContacts() {
 function setSignedOut() {
   session = null;
   profile = null;
+  callingReady = false;
+  showAllRecent = false;
+  ui["calling-setup"].close();
   calls = [];
   contactList = [];
   currentlyConsented.clear();
@@ -236,7 +241,8 @@ async function recognizeSession(next) {
     ui["sign-in-panel"].hidden = true;
     ui.dashboard.hidden = false;
     document.body.setAttribute("data-signed-in", "");
-    ui["call-mode"].querySelector('[value="multilingual"]').disabled = !config.directMultilingual;
+    ui["call-mode"].value = "normal";
+    ui["calling-setup"].showModal();
     ui["share-pun"].hidden = typeof navigator.share !== "function";
     ui["enable-notifications"].hidden = !window.Notification || Notification.permission !== "default";
     textStatus(ui.accountStatus, "");
@@ -415,7 +421,7 @@ function setTranslationVisibility() {
 
 function renderCalls() {
   if (!profile) return;
-  const signature = JSON.stringify([calls, contactList, callActionBusy]);
+  const signature = JSON.stringify([calls, contactList, callActionBusy, showAllRecent, callingReady]);
   if (signature === callListSignature) return;
   callListSignature = signature;
   ui.callList.replaceChildren();
@@ -425,7 +431,8 @@ function renderCalls() {
   const live = currentCall();
   document.querySelector(".workspace").toggleAttribute("data-call-present", liveCalls.length > 0);
   ui["active-call"].hidden = !live;
-  ui.check.disabled = callActionBusy || liveCalls.length > 0 || !navigator.onLine || config.directVoice === false;
+  ui["call-panel"].hidden = liveCalls.length === 0;
+  ui.check.disabled = !callingReady || callActionBusy || liveCalls.length > 0 || !navigator.onLine || config.directVoice === false;
   ui["hang-up"].disabled = callActionBusy;
   if (config.directVoice === false) textStatus(ui.status, "Direct calls are unavailable in this deployment.", true);
 
@@ -464,7 +471,10 @@ function renderCalls() {
   const stateLabel = {
     ended: "Ended", declined: "Declined", missed: "Missed", cancelled: "Cancelled", canceled: "Cancelled",
   };
-  for (const call of archivedCalls) {
+  ui["recent-toggle"].hidden = archivedCalls.length <= 5;
+  ui["recent-toggle"].textContent = showAllRecent ? "Show fewer calls" : "View all calls";
+  ui["recent-toggle"].setAttribute("aria-expanded", String(showAllRecent));
+  for (const call of (showAllRecent ? archivedCalls : archivedCalls.slice(0, 5))) {
     const detail = [
       callDirection(call),
       stateLabel[call.state] ?? call.state,
@@ -480,6 +490,7 @@ function renderCalls() {
 
 async function callAction(body) {
   if (!profile || callActionBusy) return;
+  if (!callingReady && ["dial", "accept"].includes(body.action)) { ui["calling-setup"].showModal(); return; }
   if (body.action === "end") {
     clearMicrophoneConsent(body.id);
     disconnectMedia();
@@ -856,6 +867,7 @@ async function muteCall() {
 }
 
 function selectDialNumber(pun) {
+  setTabs("Recents");
   ui.pun.value = pun;
   ui.pun.focus();
   ui.pun.scrollIntoView({ block: "center" });
@@ -1047,6 +1059,7 @@ async function refreshVerification() {
 
 function setTabs(tab) {
   selectedTab = tab;
+  ui["translation-shortcut"].hidden = tab !== "Recents";
   for (const control of document.querySelectorAll("[data-tab]")) {
     const selected = control.dataset.tab === tab;
     control.setAttribute("aria-pressed", String(selected));
@@ -1101,7 +1114,7 @@ ui.clear.addEventListener("click", () => {
 });
 ui.dialer.addEventListener("submit", (event) => {
   event.preventDefault();
-  void callAction({ action: "dial", pun: ui.pun.value, mode: ui["call-mode"].value });
+  void callAction({ action: "dial", pun: ui.pun.value, mode: "normal" });
 });
 ui["call-mode"].addEventListener("change", setTranslationVisibility);
 ui["source-language"].addEventListener("change", () => activeMedia?.translation?.update(speechSettings()));
@@ -1112,16 +1125,37 @@ ui["hang-up"].addEventListener("click", () => {
   const active = currentCall();
   if (active) void callAction({ id: active.id, action: "end" });
 });
-ui.enableAudio.addEventListener("click", () => void enableAudio());
+ui["calling-setup"].addEventListener("cancel", event => event.preventDefault());
+ui["setup-logout"].addEventListener("click", () => void signOut());
+ui["recent-toggle"].addEventListener("click", () => { showAllRecent = !showAllRecent; renderCalls(); });
+ui["dial-shortcut"].addEventListener("click", () => selectDialNumber(ui.pun.value));
+ui.enableAudio.addEventListener("click", async () => {
+  const owner = profile;
+  ui.enableAudio.disabled = true;
+  try {
+    const audio = enableAudio({ quiet: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach(track => track.stop());
+    await audio;
+    if (profile !== owner || !owner) return;
+    if (audioContext && audioContext.state !== "running") throw new Error("Audio blocked");
+    callingReady = true;
+    ui["calling-setup"].close();
+    callListSignature = undefined;
+    renderCalls();
+  } catch {
+    textStatus(ui["setup-status"], "Allow microphone and sound in browser settings, then try again.", true);
+  } finally { ui.enableAudio.disabled = false; }
+});
 ui["enable-notifications"].addEventListener("click", async () => {
   try {
     const permission = await Notification.requestPermission();
     ui["enable-notifications"].hidden = permission !== "default";
-    textStatus(ui.callStatus, permission === "granted"
+    textStatus(ui["setup-status"], permission === "granted"
       ? "Incoming call notifications are enabled while this page is open."
       : "Tab notifications were not enabled.");
   } catch {
-    textStatus(ui.callStatus, "This browser cannot show tab notifications.", true);
+    textStatus(ui["setup-status"], "This browser cannot show tab notifications.", true);
   }
 });
 
