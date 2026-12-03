@@ -40,6 +40,7 @@ document.getElementById('logout').addEventListener('click',async()=>{
 });
 
 let room=null, mediaId=null, joining=false, polling=false, audioContext=null, lastRing=null;
+let recoveryId=null, failures=0, retryAt=0;
 const callStatus=document.getElementById('callStatus'), callList=document.getElementById('callList');
 async function requestCall(path,body){
  if(!session)throw Error('Sign in first.');
@@ -48,12 +49,14 @@ async function requestCall(path,body){
 }
 function disconnectMedia(){const old=room;room=null;mediaId=null;if(old)old.disconnect();document.getElementById('remoteAudio').replaceChildren();}
 async function joinMedia(id){
- if(joining||mediaId===id)return;
+ if(recoveryId!==id){recoveryId=id;failures=0;retryAt=0;}
+ if(joining||mediaId===id||!navigator.onLine||failures>=5||Date.now()<retryAt)return;
+ const owner=session;
  joining=true;
  try{
  disconnectMedia();
  const data=await requestCall('/api/direct-media',{id});
- if(!session) return;
+ if(!session||session!==owner) return;
  const lk=window.LivekitClient;if(!lk)throw Error('Audio SDK unavailable');
  const next=new lk.Room({adaptiveStream:true, audioCaptureDefaults:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1},publishDefaults:{audioPreset:{maxBitrate:16000},dtx:true,red:false}});room=next;
  next.on(lk.RoomEvent.TrackSubscribed,track=>{if(track.kind==='audio')document.getElementById('remoteAudio').append(track.attach());});
@@ -62,13 +65,15 @@ async function joinMedia(id){
  next.on(lk.RoomEvent.Reconnected,()=>{if(room===next)callStatus.textContent='Voice connection restored.';});
  next.on(lk.RoomEvent.Disconnected,()=>{if(room===next){room=null;mediaId=null;document.getElementById('remoteAudio').replaceChildren();callStatus.textContent='Voice disconnected. Checking call status…';}});
  await next.connect(data.url,data.token);
+ if(session!==owner||room!==next){await next.disconnect();return;}
  await next.localParticipant.setMicrophoneEnabled(true);
  await next.startAudio().catch(()=>{});
- mediaId=id;callStatus.textContent='Voice connected. Enable audio if playback is blocked.';
- }catch(e){disconnectMedia();callStatus.textContent=e.message;}finally{joining=false;}
+ if(session!==owner||room!==next){await next.disconnect();return;}
+ mediaId=id;failures=0;retryAt=0;callStatus.textContent='Voice connected. Enable audio if playback is blocked.';
+ }catch(e){disconnectMedia();failures++;retryAt=Date.now()+Math.min(30000,2000*2**(failures-1));callStatus.textContent=failures>=5?'Automatic recovery paused. Enable call audio to retry.': 'Voice connection failed. Retrying with backoff.';}finally{joining=false;}
 }
 document.getElementById('enableAudio').addEventListener('click',async()=>{
- try{audioContext ||= new AudioContext();await audioContext.resume();if(room)await room.startAudio();callStatus.textContent='Audio enabled.';}catch{callStatus.textContent='Audio permission unavailable.';}
+ try{failures=0;retryAt=0;audioContext ||= new AudioContext();await audioContext.resume();if(room)await room.startAudio();callStatus.textContent='Audio enabled.';refreshCalls();}catch{callStatus.textContent='Audio permission unavailable.';}
 });
 function ring(id){if(lastRing===id||!audioContext||audioContext.state!=='running')return;lastRing=id;const o=audioContext.createOscillator(),g=audioContext.createGain();g.gain.value=.08;o.frequency.value=440;o.connect(g).connect(audioContext.destination);o.start();o.stop(audioContext.currentTime+.5);}
 async function callAction(body){
