@@ -1,0 +1,18 @@
+{
+  "id": "/v3/",
+  "name": "PCGH VoiceBridge",
+  "short_name": "VoiceBridge",
+  "start_url": "/v3/",
+  "scope": "/v3/",
+  "display": "standalone",
+  "background_color": "#0b1630",
+  "theme_color": "#0b1630",
+  "icons": [
+    {
+      "src": "/v3/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
