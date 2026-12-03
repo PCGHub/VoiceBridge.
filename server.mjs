@@ -1,3 +1,4 @@
+import messagesHandler from './api/messages.js';
 import { authorizeMultilingualSession } from './identity/multilingual-session.mjs'
 import directCalls from './api/direct-calls.js'
 import directMedia from './api/direct-media.js'
@@ -690,6 +691,7 @@ export function createVoiceBridge(options) {
   const assets = options?.assets ?? new URL('./public/', import.meta.url)
   const routes = new Map([
     ['/api/direct-calls', directCalls],
+    ['/api/messages', messagesHandler],
     ['/api/direct-media', directMedia],
     ['/api/identity', identityHandler],
     ['/api/identity-config', identityConfig],
