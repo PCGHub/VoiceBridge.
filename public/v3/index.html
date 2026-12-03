@@ -20,8 +20,8 @@ document.querySelectorAll("[data-digit]").forEach(b=>b.addEventListener("click",
 document.getElementById("clear").addEventListener("click",()=>{input.value="";status.textContent="This preview cannot place calls.";status.classList.remove("error");input.focus()});
 document.getElementById("backspace").addEventListener("click",()=>{input.value=input.value.slice(0,-1);input.focus()});
 document.getElementById("check").addEventListener("click",()=>{
-const n=input.value.replace(/[\\s-]/g,"");
-if(!/^\\d{10}$/.test(n)){status.textContent="Enter exactly 10 digits; country codes and dialing symbols are not yet supported. No call placed.";status.classList.add("error");return}
+const n=input.value.replace(/[\s-]/g,"");
+if(!/^\d{10}$/.test(n)){status.textContent="Enter exactly 10 digits; country codes and dialing symbols are not yet supported. No call placed.";status.classList.add("error");return}
 status.classList.remove("error");status.textContent="Valid 10-digit PUN format. Recipient lookup and live calling are not yet connected.";
 });
 const messages={Recents:"Call history will appear after authenticated calling is available.",Contacts:"Verified contacts will appear after registration and privacy controls are built.",Messages:"In-app messages and verification codes are planned; external SMS is not supported.",Identity:"Permanent PUN assignment will require verified registration."};
