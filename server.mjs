@@ -1,3 +1,5 @@
+import directCalls from './api/direct-calls.js'
+import directMedia from './api/direct-media.js'
 import identityHandler from './api/identity.js'
 import identityConfig from './api/identity-config.js'
 import { promisify } from 'node:util'
@@ -669,6 +671,8 @@ export function createVoiceBridge(options) {
   const handlers = options ? createApi(options) : apiHandlers
   const assets = options?.assets ?? new URL('./public/', import.meta.url)
   const routes = new Map([
+    ['/api/direct-calls', directCalls],
+    ['/api/direct-media', directMedia],
     ['/api/identity', identityHandler],
     ['/api/identity-config', identityConfig],
     ['/api/config', handlers.config],
