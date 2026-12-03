@@ -3,8 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#111613">
+  <meta name="theme-color" content="#0b1630">
   <title>PCGH VoiceBridge</title>
+  <link rel="manifest" href="/v3/manifest.webmanifest">
+  <link rel="icon" href="/v3/icon.svg" type="image/svg+xml">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="/v3/styles.css">
   <script src="/v3/supabase.js" defer></script>
   <script src="/livekit-client.umd.min.js" defer></script>
@@ -13,7 +16,7 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/v3/" aria-label="PCGH VoiceBridge dashboard">
-      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <img class="brand-mark" src="/v3/icon.svg" alt="" width="35" height="35">
       <span>Voice<span class="accent">Bridge</span><small>PCGH</small></span>
     </a>
     <div class="topbar-right">
