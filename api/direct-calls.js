@@ -1,3 +1,4 @@
+import {readRequest} from '../identity/read-request.mjs';
 import {normalizePun} from '../identity/pun.mjs';
 import {transitionCall} from '../identity/direct-call-state.mjs';
 export default async function handler(req,res){
@@ -24,7 +25,7 @@ export default async function handler(req,res){
  return send(200,{calls:await db('v3_calls',{or:participant,order:'created_at.desc',limit:'50'})});
  }
  if(req.method!=='POST')return send(405,{error:'Use GET or POST'});
- const input=typeof req.body==='string'?JSON.parse(req.body):req.body;
+ let input;try{input=await readRequest(req);}catch{return send(400,{error:'Invalid request'});}
  if(!input||typeof input!=='object')return send(400,{error:'Invalid request'});
  if(input.action==='dial'){
  const mode=input.mode??'normal';
