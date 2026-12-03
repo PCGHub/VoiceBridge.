@@ -1,3 +1,4 @@
+import { authorizeMultilingualSession } from './identity/multilingual-session.mjs'
 import directCalls from './api/direct-calls.js'
 import directMedia from './api/direct-media.js'
 import identityHandler from './api/identity.js'
@@ -509,10 +510,25 @@ function createApi({
     }
   })
 
-  const azure = post(async (request, response) => {
+  const azureHandler = (direct = false) => post(async (request, response) => {
     if (!azureReady) throw new HttpError(503, 'Azure speech is not configured.')
     const input = await readJson(request, 220_000)
-    const session = sessionInput(input)
+    const session = direct ? null : sessionInput(input)
+    const authorize = async () => {
+      if (!direct) return failFor((await run('token', { ...session, rate: rate(request, 'token') })).code)
+      const base = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY
+      const token = /^Bearer (\S+)$/.exec(request.headers.authorization || '')?.[1]
+      if (!base || !key || !token || !uuid.test(input.id || '')) throw new HttpError(403, 'Call authorization required.')
+      const u = await fetch(new URL('/auth/v1/user', base), { headers: { apikey: key, Authorization: 'Bearer '+token }, signal: AbortSignal.timeout(5000) })
+      if (!u.ok) throw new HttpError(403, 'Call authorization required.')
+      const user = await u.json()
+      const endpoint = new URL('/rest/v1/v3_calls', base)
+      endpoint.searchParams.set('id', 'eq.'+input.id)
+      const r = await fetch(endpoint, { headers: { apikey:key, Authorization:'Bearer '+key }, signal:AbortSignal.timeout(5000) })
+      if (!r.ok) throw new HttpError(503, 'Call authorization unavailable.')
+      const [call] = await r.json()
+      try { authorizeMultilingualSession(call,user) } catch { throw new HttpError(403, 'Call authorization required.') }
+    }
     const { from, to, voice, audio, encoding = 'pcm' } = input
     if (!(from === 'auto' || languageCodes.has(from)) || !languageCodes.has(to)
       || (voice !== undefined && !azureVoices.some(item => item.id === voice && item.language === to))
@@ -520,8 +536,7 @@ function createApi({
       || !/^[A-Za-z0-9+/]+={0,2}$/.test(audio) || audio.length % 4 !== 0) {
       throw new HttpError(400, 'Provide bounded PCM and supported speech settings.')
     }
-    const authorized = await run('token', { ...session, rate: rate(request, 'token') })
-    failFor(authorized.code)
+    await authorize()
     let pcm = Buffer.from(audio, 'base64')
     if (encoding === 'gzip') {
       try { pcm = await unzipAudio(pcm, { maxOutputLength: maxPcm }) } catch {
@@ -556,7 +571,7 @@ function createApi({
       const result = await azureSpeech.recognize(pcm, from, to, (text) => {
         send({ type: 'partial', text, from: from === 'auto' ? undefined : from, to })
       }, controller.signal)
-      failFor((await run('token', session)).code)
+      await authorize()
       if (response.destroyed) return
       if (result?.error) send({ type: 'error', code: result.error })
       if (!result?.text || !result.source) return response.end()
@@ -569,7 +584,7 @@ function createApi({
       send({ type: 'translated', text: result.text, from: result.source, to, translation })
       if (!response.destroyed && result.source !== to) {
         const audioResult = await azureSpeech.synthesize(translation, to, voice, sendAudio, controller.signal)
-        failFor((await run('token', session)).code)
+        await authorize()
         if (audioResult.pcm) sendAudio(audioResult.pcm)
         if (audioResult.error) send({ type: 'error', code: audioResult.error })
       }
@@ -587,6 +602,9 @@ function createApi({
       try { await lease.release() } catch { /* the durable lease expires safely */ }
     }
   })
+
+  const azure = azureHandler()
+  const directAzure = azureHandler(true)
 
   const speech = post(async (request, response) => {
     const input = await readJson(request)
@@ -660,7 +678,7 @@ function createApi({
     }
   })
   return {
-    config, rooms, token, translate, speech, azure, maintenance, sweep,
+    config, rooms, token, translate, speech, azure, directAzure, maintenance, sweep,
     close: () => { if (ownsStore) store?.close?.() },
   }
 }
@@ -681,6 +699,7 @@ export function createVoiceBridge(options) {
     ['/api/translate', handlers.translate],
     ['/api/speech', handlers.speech],
     ['/api/azure', handlers.azure],
+    ['/api/direct-azure', handlers.directAzure],
     ['/api/maintenance', handlers.maintenance],
   ])
   const server = http.createServer({
