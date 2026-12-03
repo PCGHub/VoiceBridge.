@@ -26,10 +26,6 @@
   </header>
 
   <main class="shell">
-    <div class="page-intro">
-      <h1 id="main-heading">Your calling dashboard</h1>
-      <p>Call and message another VoiceBridge user with their PCGH Universal Number.</p>
-    </div>
 
     <section class="panel account-panel" id="sign-in-panel" aria-labelledby="account-heading">
       <div class="panel-heading">
@@ -61,6 +57,11 @@
     <p id="accountStatus" class="notice" role="status">Connecting to the account service…</p>
 
     <div id="dashboard" hidden>
+    <a href="/" class="translation" id="translation-shortcut">
+      <span><strong>Multilingual / Translation</strong><small>Translate calls across languages</small></span>
+      <span class="translation-mark" aria-hidden="true">A↔</span>
+      <span class="translation-arrow" aria-hidden="true"></span>
+    </a>
       <section class="identity-strip" aria-labelledby="pun-heading">
         <div>
           <h2 id="pun-heading">Your PCGH number</h2>
@@ -89,12 +90,8 @@
               <button type="button" data-digit="+" aria-label="Plus">+</button><button type="button" data-digit="0">0</button>
               <button type="button" id="backspace" aria-label="Delete last digit">⌫</button>
             </div>
-            <label for="call-mode">Call type</label>
-            <select id="call-mode">
-              <option value="normal">Voice call</option>
-              <option value="multilingual" disabled>Multilingual call</option>
-            </select>
-            <p class="status" id="microphone-notice">Calling or accepting shares microphone audio with the other participant.</p>
+            <input type="hidden" id="call-mode" value="normal">
+            <p class="visually-hidden" id="microphone-notice">Calling or accepting shares microphone audio with the other participant.</p>
             <div class="actions dial-actions">
               <button type="button" id="clear">Clear</button>
               <button type="submit" class="primary" id="check">Call</button>
@@ -103,7 +100,7 @@
           </form>
         </section>
 
-        <section class="panel call-panel" aria-labelledby="call-heading">
+        <section id="call-panel" hidden class="panel call-panel" aria-labelledby="call-heading">
           <div class="panel-heading">
             <h2 id="call-heading">Calls</h2>
             <p id="callStatus" role="status">You are ready to make or receive a call.</p>
@@ -146,15 +143,12 @@
             <p id="captions-empty" class="status">Captions will appear as you speak.</p>
             <ol id="caption-list" aria-live="polite"></ol>
           </section>
-          <div class="actions call-settings">
-            <button id="enableAudio" type="button">Enable ringing and audio</button>
-            <button id="enable-notifications" type="button" hidden>Enable tab notifications</button>
-          </div>
           <div id="remoteAudio"></div>
         </section>
       </div>
 
       <nav class="tabs" aria-label="Dashboard">
+        <button id="dial-shortcut" type="button" aria-label="Dialer"><img src="/v3/icon.svg" width="28" height="28" alt=""></button>
         <button type="button" data-tab="Recents" aria-controls="recent-panel" aria-pressed="true">Recents</button>
         <button type="button" data-tab="Contacts" aria-controls="contacts-panel" aria-pressed="false">Contacts</button>
         <button type="button" data-tab="Messages" aria-controls="messagePanel" aria-pressed="false">Messages</button>
@@ -164,6 +158,7 @@
       <section id="recent-panel" class="panel detail-panel" aria-labelledby="recent-heading">
         <div class="panel-heading"><h2 id="recent-heading">Recent calls</h2></div>
         <div id="recent-list" class="list"></div>
+        <button id="recent-toggle" type="button" aria-expanded="false" hidden>View all calls</button>
         <p id="recent-status" class="status" role="status">Loading call history…</p>
       </section>
 
@@ -202,13 +197,10 @@
       </section>
     </div>
 
-    <a href="/" class="translation">
-      <span><strong>Multilingual / Translation</strong><small>Open the V2.2 invitation-based translation workspace</small></span>
-      <span class="translation-mark" aria-hidden="true">A↔</span>
-      <span class="translation-arrow" aria-hidden="true"></span>
-    </a>
+
 
     <footer class="foot">Calls require an internet connection. PCGH numbers work inside VoiceBridge. External SMS and third-party verification are not active.</footer>
+    <dialog id="calling-setup" aria-labelledby="setup-title"><h2 id="setup-title">Set up calling</h2><p>Allow microphone access and sound to make and receive calls.</p><p id="setup-status" role="status"></p><div class="actions"><button id="enableAudio" class="primary" type="button">Enable calling</button><button id="enable-notifications" type="button">Enable notifications (optional)</button><button id="setup-logout" type="button">Sign out</button></div></dialog>
   </main>
 </body>
 </html>
