@@ -42,9 +42,9 @@ async function encodeFrames(frames) {
 }
 
 export class AzureClient extends SpeechClient {
-  constructor(context, destination, events, { member, publish, hasPeer, onUnavailable, acceptsLanguage }) {
+  constructor(context, destination, events, { member, publish, hasPeer, onUnavailable, acceptsLanguage, requestSpeech = null }) {
     super(context, destination, events);
-    Object.assign(this, { member, publish, hasPeer, onUnavailable, acceptsLanguage });
+    Object.assign(this, { member, publish, hasPeer, onUnavailable, acceptsLanguage, requestSpeech });
     this.diagnostics = {};
     this.noiseFloor = 80;
     this.resetFrames();
@@ -142,7 +142,7 @@ export class AzureClient extends SpeechClient {
     const elapsed = () => `${Math.round(performance.now() - endedAt)} ms`;
     this.onState("Processing");
     try {
-      const response = await fetch("/api/azure", {
+      const response = await (this.requestSpeech || fetch)("/api/azure", {
         method: "POST", cache: "no-store", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...this.member, from: settings.from, to: settings.to,
