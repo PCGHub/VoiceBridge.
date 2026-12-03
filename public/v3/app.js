@@ -55,9 +55,12 @@ async function joinMedia(id){
  const data=await requestCall('/api/direct-media',{id});
  if(!session) return;
  const lk=window.LivekitClient;if(!lk)throw Error('Audio SDK unavailable');
- const next=new lk.Room({adaptiveStream:true});room=next;
+ const next=new lk.Room({adaptiveStream:true, audioCaptureDefaults:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1},publishDefaults:{audioPreset:{maxBitrate:16000},dtx:true,red:false}});room=next;
  next.on(lk.RoomEvent.TrackSubscribed,track=>{if(track.kind==='audio')document.getElementById('remoteAudio').append(track.attach());});
  next.on(lk.RoomEvent.TrackUnsubscribed,track=>track.detach().forEach(el=>el.remove()));
+ next.on(lk.RoomEvent.Reconnecting,()=>{if(room===next)callStatus.textContent='Connection interrupted. Reconnecting…';});
+ next.on(lk.RoomEvent.Reconnected,()=>{if(room===next)callStatus.textContent='Voice connection restored.';});
+ next.on(lk.RoomEvent.Disconnected,()=>{if(room===next){room=null;mediaId=null;document.getElementById('remoteAudio').replaceChildren();callStatus.textContent='Voice disconnected. Checking call status…';}});
  await next.connect(data.url,data.token);
  await next.localParticipant.setMicrophoneEnabled(true);
  await next.startAudio().catch(()=>{});
@@ -88,4 +91,14 @@ async function refreshCalls(){
  if(active){if(mediaId!==active.id&&!joining)await joinMedia(active.id);}else if(room&&!joining)disconnectMedia();
  }catch(e){callStatus.textContent=e.message;}finally{polling=false;}
 }
-setInterval(refreshCalls,3000);
+let pollDelay=3000;
+async function pollLoop(){
+ try{if(navigator.onLine&&session)await refreshCalls();}finally{
+ pollDelay=!navigator.onLine?15000:room?5000:document.hidden?10000:3000;
+ setTimeout(pollLoop,pollDelay);
+ }
+}
+window.addEventListener('online',()=>refreshCalls());
+window.addEventListener('offline',()=>{callStatus.textContent='Network unavailable. Waiting for connection.';});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCalls();});
+setTimeout(pollLoop,3000);
