@@ -1,15 +1,211 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101410"><title>PCGH VoiceBridge V3 Preview</title>
-<link rel="stylesheet" href="/v3/styles.css"></head><body><main class="shell">
-<header class="heading"><div><h1>◉ PCGH VoiceBridge</h1><small>Global communications · V3 foundation</small></div><span class="badge">PREVIEW ONLY</span></header>
-<section class="panel"><p class="label">Your PCGH Universal Number</p><p class="identity">Sign in to receive your PUN</p><p class="muted">Register with email and confirm your account before signing in. A PUN is an in-app identity, not an internationally assigned telephone number.</p><form id="account"><label>Email<input id="email" type="email" autocomplete="email" required></label><label>Password<input id="password" type="password" autocomplete="current-password" minlength="12" required></label><div class="actions"><button type="submit">Sign in</button><button type="button" id="register">Register</button><button type="button" id="logout">Sign out</button></div></form><p role="status" id="accountStatus"></p></section>
-<a href="/" class="translation"><span aria-hidden="true">🌐</span><div><strong>Multilingual / Translation</strong><small>Open multilingual calls · invitation-based for now</small></div><span aria-hidden="true">›</span></a>
-<section class="panel" aria-labelledby="dial-heading"><h2 id="dial-heading">PCGH dialer</h2><p class="muted">Check a PCGH number format. Live dial-by-number calls will be enabled after authenticated identities and routing are built.</p>
-<label for="pun" class="label">Recipient PUN (10 digits)</label><input id="pun" type="tel" inputmode="tel" autocomplete="off" maxlength="25" placeholder="Enter PCGH number">
-<div class="keys" aria-label="Dial pad">
-<button type="button" data-digit="1">1</button><button type="button" data-digit="2">2</button><button type="button" data-digit="3">3</button><button type="button" data-digit="4">4</button><button type="button" data-digit="5">5</button><button type="button" data-digit="6">6</button><button type="button" data-digit="7">7</button><button type="button" data-digit="8">8</button><button type="button" data-digit="9">9</button><button type="button" data-digit="*">*</button><button type="button" data-digit="0">0</button><button type="button" data-digit="#">#</button>
-</div><div class="actions"><button type="button" id="clear">Clear</button><button type="button" class="primary" id="check">Call</button><button type="button" id="backspace">Delete</button></div><p class="status" role="status" id="status">This preview cannot place calls.</p></section>
-<nav class="tabs" aria-label="Sections"><button type="button" data-tab="Recents" aria-pressed="true">Recents</button><button type="button" data-tab="Contacts" aria-pressed="false">Contacts</button><button type="button" data-tab="Messages" aria-pressed="false">Messages</button><button type="button" data-tab="Identity" aria-pressed="false">Identity</button></nav><section class="panel"><h2>Calls</h2><p id="callStatus" role="status">Sign in to receive calls.</p><button id="enableAudio" type="button">Enable call audio</button><div id="callList"></div><div id="remoteAudio"></div></section>
-<section class="panel" id="messagePanel" hidden><h2>Messages</h2><form id="messageForm"><label>Recipient PUN<input id="messagePun" type="tel" required maxlength="25"></label><label>Message<textarea id="messageBody" required maxlength="2000"></textarea></label><button type="submit">Send message</button></form><p id="messageStatus" role="status">Sign in to send messages.</p><div id="messageList"></div></section><p class="status" role="status" id="tabStatus">Call history will appear after authenticated calling is available.</p>
-<footer class="foot">V3 foundation preview only: calling and messaging are under development; external SMS and third-party verification are not active. Multilingual calls currently use the preserved V2.2 invitation workflow.</footer></main>
-<script src="/livekit-client.umd.min.js"></script><script type="module" src="/v3/app.js"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111613">
+  <title>PCGH VoiceBridge</title>
+  <link rel="stylesheet" href="/v3/styles.css">
+  <script src="/v3/supabase.js" defer></script>
+  <script src="/livekit-client.umd.min.js" defer></script>
+  <script type="module" src="/v3/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/v3/" aria-label="PCGH VoiceBridge dashboard">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span>Voice<span class="accent">Bridge</span><small>PCGH</small></span>
+    </a>
+    <div class="topbar-right">
+      <span class="preview">PREVIEW ONLY</span>
+      <span class="network" id="network-status" role="status" data-online="true">Online</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="page-intro">
+      <h1 id="main-heading">Your calling dashboard</h1>
+      <p>Call and message another VoiceBridge user with their PCGH Universal Number.</p>
+    </div>
+
+    <section class="panel account-panel" id="sign-in-panel" aria-labelledby="account-heading">
+      <div class="panel-heading">
+        <h2 id="account-heading">Sign in</h2>
+        <p>Verify your email to receive a permanent PCGH number.</p>
+      </div>
+      <form id="account" class="form">
+        <label for="email">Email address</label>
+        <input id="email" type="email" autocomplete="email" maxlength="254" required>
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" maxlength="256" required>
+        <div class="actions account-actions">
+          <button id="sign-in" class="primary" type="submit" disabled>Sign in</button>
+          <button id="register" type="button" disabled>Create account</button>
+        </div>
+        <button id="forgot-password" class="text-button" type="button" disabled>Send password reset link</button>
+      </form>
+      <form id="reset-password-form" class="form" hidden>
+        <label for="reset-password-new">New password</label>
+        <input id="reset-password-new" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+        <label for="reset-password-confirm">Confirm new password</label>
+        <input id="reset-password-confirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+        <div class="actions">
+          <button class="primary" type="submit">Update password</button>
+          <button id="cancel-recovery" type="button">Cancel</button>
+        </div>
+      </form>
+    </section>
+    <p id="accountStatus" class="notice" role="status">Connecting to the account service…</p>
+
+    <div id="dashboard" hidden>
+      <section class="identity-strip" aria-labelledby="pun-heading">
+        <div>
+          <h2 id="pun-heading">Your PCGH number</h2>
+          <p class="identity" id="identity-pun">—</p>
+        </div>
+        <div class="actions">
+          <button id="copy-pun" type="button">Copy</button>
+          <button id="share-pun" type="button" hidden>Share</button>
+        </div>
+        <p id="identity-status" class="status" role="status" hidden></p>
+      </section>
+
+      <div class="workspace">
+        <section class="panel dial-panel" aria-labelledby="dial-heading">
+          <div class="panel-heading">
+            <h2 id="dial-heading">Dialer</h2>
+            <p>Enter a PCGH number or select a contact.</p>
+          </div>
+          <form id="dialer" class="form">
+            <label class="visually-hidden" for="pun">Recipient PCGH number</label>
+            <input id="pun" class="dial-number" type="tel" inputmode="tel" autocomplete="off" maxlength="40" placeholder="Enter PCGH number" required>
+            <div class="keys" aria-label="Dial pad">
+              <button type="button" data-digit="1">1</button><button type="button" data-digit="2">2</button><button type="button" data-digit="3">3</button>
+              <button type="button" data-digit="4">4</button><button type="button" data-digit="5">5</button><button type="button" data-digit="6">6</button>
+              <button type="button" data-digit="7">7</button><button type="button" data-digit="8">8</button><button type="button" data-digit="9">9</button>
+              <button type="button" data-digit="+" aria-label="Plus">+</button><button type="button" data-digit="0">0</button>
+              <button type="button" id="backspace" aria-label="Delete last digit">⌫</button>
+            </div>
+            <label for="call-mode">Call type</label>
+            <select id="call-mode">
+              <option value="normal">Voice call</option>
+              <option value="multilingual" disabled>Multilingual call</option>
+            </select>
+            <p class="status" id="microphone-notice">Calling or accepting shares microphone audio with the other participant.</p>
+            <div class="actions dial-actions">
+              <button type="button" id="clear">Clear</button>
+              <button type="submit" class="primary" id="check">Call</button>
+            </div>
+            <p class="status" role="status" id="status" hidden></p>
+          </form>
+        </section>
+
+        <section class="panel call-panel" aria-labelledby="call-heading">
+          <div class="panel-heading">
+            <h2 id="call-heading">Calls</h2>
+            <p id="callStatus" role="status">You are ready to make or receive a call.</p>
+          </div>
+          <div id="callList" class="list"></div>
+          <div id="active-call" hidden>
+            <p class="quality" id="connection-quality" role="status">Checking connection</p>
+            <div class="actions">
+              <button id="mute-call" type="button" aria-pressed="false">Mute</button>
+              <button id="hang-up" type="button" class="danger">End call</button>
+            </div>
+          </div>
+          <div id="translation-settings" class="translation-settings" hidden>
+            <div class="field-pair">
+              <label>Speaking language
+                <select id="source-language">
+                  <option value="auto">Detect automatically</option>
+                  <option value="en">English</option>
+                  <option value="es">Spanish</option>
+                </select>
+              </label>
+              <label>Listening language
+                <select id="target-language">
+                  <option value="en">English</option>
+                  <option value="es">Spanish</option>
+                </select>
+              </label>
+            </div>
+            <label>Incoming audio
+              <select id="playback-mode">
+                <option value="translated">Translated voice</option>
+                <option value="original">Original voice</option>
+                <option value="both">Original and translated</option>
+              </select>
+            </label>
+            <p class="status" id="translation-status" role="status"></p>
+          </div>
+          <section id="captions-panel" class="captions" aria-labelledby="captions-heading" hidden>
+            <h3 id="captions-heading">Live captions</h3>
+            <p id="captions-empty" class="status">Captions will appear as you speak.</p>
+            <ol id="caption-list" aria-live="polite"></ol>
+          </section>
+          <div class="actions call-settings">
+            <button id="enableAudio" type="button">Enable ringing and audio</button>
+            <button id="enable-notifications" type="button" hidden>Enable tab notifications</button>
+          </div>
+          <div id="remoteAudio"></div>
+        </section>
+      </div>
+
+      <nav class="tabs" aria-label="Dashboard">
+        <button type="button" data-tab="Recents" aria-controls="recent-panel" aria-pressed="true">Recents</button>
+        <button type="button" data-tab="Contacts" aria-controls="contacts-panel" aria-pressed="false">Contacts</button>
+        <button type="button" data-tab="Messages" aria-controls="messagePanel" aria-pressed="false">Messages</button>
+        <button type="button" data-tab="Identity" aria-controls="identity-panel" aria-pressed="false">Identity</button>
+      </nav>
+
+      <section id="recent-panel" class="panel detail-panel" aria-labelledby="recent-heading">
+        <div class="panel-heading"><h2 id="recent-heading">Recent calls</h2></div>
+        <div id="recent-list" class="list"></div>
+        <p id="recent-status" class="status" role="status">Loading call history…</p>
+      </section>
+
+      <section id="contacts-panel" class="panel detail-panel" aria-labelledby="contacts-heading" hidden>
+        <div class="panel-heading"><h2 id="contacts-heading">Contacts</h2><p>Contacts are saved for this account on this browser.</p></div>
+        <form id="contact-form" class="form inline-form">
+          <label>Contact name<input id="contact-label" maxlength="60" autocomplete="off" required></label>
+          <label>PCGH number<input id="contact-pun" type="tel" maxlength="40" required></label>
+          <button type="submit" class="primary">Save contact</button>
+        </form>
+        <p id="contacts-status" class="status" role="status"></p>
+        <div id="contact-list" class="list"></div>
+      </section>
+
+      <section id="messagePanel" class="panel detail-panel" aria-labelledby="messages-heading" hidden>
+        <div class="panel-heading"><h2 id="messages-heading">Messages</h2></div>
+        <form id="messageForm" class="form">
+          <label>Recipient PCGH number<input id="messagePun" type="tel" required maxlength="40"></label>
+          <label>Message<textarea id="messageBody" rows="3" required maxlength="2000"></textarea></label>
+          <div class="actions"><button type="submit" class="primary">Send message</button></div>
+        </form>
+        <p id="messageStatus" class="status" role="status"></p>
+        <div id="messageList" class="list"></div>
+        <button id="older-messages" type="button" hidden>Load older messages</button>
+      </section>
+
+      <section id="identity-panel" class="panel detail-panel" aria-labelledby="identity-heading" hidden>
+        <div class="panel-heading"><h2 id="identity-heading">Identity</h2><p>Your PCGH number identifies your account inside VoiceBridge.</p></div>
+        <dl class="profile"><div><dt>Email</dt><dd id="profile-email"></dd></div><div><dt>PCGH number</dt><dd id="profile-pun"></dd></div></dl>
+        <div class="actions"><button id="logout" type="button">Sign out</button></div>
+        <section class="verification" id="verification-panel" aria-labelledby="verification-heading" hidden>
+          <h3 id="verification-heading">Verification codes</h3>
+          <p class="status" id="verification-status" role="status"></p>
+          <div id="verification-list" class="list"></div>
+        </section>
+      </section>
+    </div>
+
+    <a href="/" class="translation">
+      <span class="translation-mark" aria-hidden="true">A↔</span>
+      <span><strong>Multilingual / Translation</strong><small>Open the V2.2 invitation-based translation workspace</small></span>
+      <span class="translation-arrow" aria-hidden="true">↗</span>
+    </a>
+
+    <footer class="foot">Calls require an internet connection. PCGH numbers work inside VoiceBridge. External SMS and third-party verification are not active.</footer>
+  </main>
+</body>
+</html>

@@ -6,6 +6,9 @@
   "functions": {
     "api/*.js": {
       "maxDuration": 30
+    },
+    "api/v3/*.js": {
+      "maxDuration": 30
     }
   },
   "headers": [
@@ -39,6 +42,38 @@
     {
       "source": "/call",
       "destination": "/index.html"
+    },
+    {
+      "source": "/v3",
+      "destination": "/v3/index.html"
+    },
+    {
+      "source": "/api/direct-azure",
+      "destination": "/api/v3/direct-azure"
+    },
+    {
+      "source": "/api/direct-calls",
+      "destination": "/api/v3/direct-calls"
+    },
+    {
+      "source": "/api/direct-media",
+      "destination": "/api/v3/direct-media"
+    },
+    {
+      "source": "/api/identity-config",
+      "destination": "/api/v3/identity-config"
+    },
+    {
+      "source": "/api/identity",
+      "destination": "/api/v3/identity"
+    },
+    {
+      "source": "/api/messages",
+      "destination": "/api/v3/messages"
+    },
+    {
+      "source": "/api/verification",
+      "destination": "/api/v3/verification"
     }
   ]
 }

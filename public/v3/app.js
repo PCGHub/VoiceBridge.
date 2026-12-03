@@ -1,126 +1,1154 @@
+import { accountCallback, accountRedirect, clearAccountCallback, loadAuth } from "./auth.js";
 
-const input=document.getElementById("pun"),status=document.getElementById("status");
-document.querySelectorAll("[data-digit]").forEach(b=>b.addEventListener("click",()=>{if(input.value.length<25)input.value+=b.dataset.digit;input.focus()}));
-document.getElementById("clear").addEventListener("click",()=>{input.value="";status.textContent="This preview cannot place calls.";status.classList.remove("error");input.focus()});
-document.getElementById("backspace").addEventListener("click",()=>{input.value=input.value.slice(0,-1);input.focus()});
-document.getElementById("check").addEventListener("click",()=>callAction({action:"dial",pun:input.value}));
-const messages={Recents:"Call history will appear after authenticated calling is available.",Contacts:"Verified contacts will appear after registration and privacy controls are built.",Messages:"Private PCGH messages. External SMS is not supported.",Identity:"Permanent PUN assignment will require verified registration."};
-document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll("[data-tab]").forEach(t=>t.setAttribute("aria-pressed",String(t===b)));document.getElementById("tabStatus").textContent=messages[b.dataset.tab];document.getElementById("messagePanel").hidden=b.dataset.tab!=="Messages";if(b.dataset.tab==="Messages")refreshMessages()}));
+const ui = Object.fromEntries(
+  [...document.querySelectorAll("[id]")].map((element) => [element.id, element]),
+);
+const liveKit = window.LivekitClient;
+liveKit?.setLogLevel("warn");
+const activeStates = new Set(["ringing", "accepted"]);
+const tabPanels = {
+  Recents: ui["recent-panel"],
+  Contacts: ui["contacts-panel"],
+  Messages: ui.messagePanel,
+  Identity: ui["identity-panel"],
+};
 
-const account=document.getElementById('account'), accountStatus=document.getElementById('accountStatus');
-let session=null;
-async function auth(mode){
- if(!account.reportValidity())return;
- accountStatus.textContent='Please wait…';
- try{
- const c=await fetch('/api/identity-config',{cache:'no-store'});
- if(!c.ok)throw Error('Account service is not configured.');
- const {url,key}=await c.json();
- const r=await fetch(new URL(mode==='signup'?'/auth/v1/signup':'/auth/v1/token?grant_type=password',url),{method:'POST',headers:{apikey:key,'Content-Type':'application/json'},body:JSON.stringify({email:document.getElementById('email').value,password:document.getElementById('password').value})});
- document.getElementById('password').value='';
- if(!r.ok)throw Error('Account request failed. Check credentials or try again later.');
- const data=await r.json();
- if(mode==='signup'){accountStatus.textContent='Check your email for confirmation, then sign in.';return;}
- if(!data.access_token)throw Error('Sign in failed.');
- session={token:data.access_token,url,key,userId:data.user?.id};
- const identity=await fetch('/api/identity',{method:'POST',headers:{Authorization:'Bearer '+session.token}});
- if(!identity.ok)throw Error('PUN assignment unavailable. Confirm your email and retry.');
- const {pun}=await identity.json();
- document.querySelector('.identity').textContent=pun;
- accountStatus.textContent='Signed in. Your permanent PUN is assigned.'; refreshCalls();refreshMessages();
- }catch(e){accountStatus.textContent=e.message;}
+let auth;
+let config;
+let session;
+let profile;
+let recoveryMode = false;
+let possibleRecovery = accountCallback().recovery;
+let authBusy = false;
+let calls = [];
+let contactList = [];
+let selectedTab = "Recents";
+let callPoll;
+let callPollOwner;
+let callActionBusy = false;
+let activeMedia = null;
+let audioContext;
+let ringSeen = new Set();
+let callListSignature;
+let callRetries;
+let currentlyConsented = new Set();
+let messageState = createMessageState();
+let verificationPoll;
+
+function textStatus(element, message, error = false) {
+  element.textContent = message;
+  element.toggleAttribute("data-error", error);
+  if (element === ui.status || element === ui["identity-status"]) {
+    element.hidden = !message;
+  }
 }
-account.addEventListener('submit',e=>{e.preventDefault();auth('login')});
-document.getElementById('register').addEventListener('click',()=>auth('signup'));
-document.getElementById('logout').addEventListener('click',async()=>{
- const old=session;session=null;document.getElementById("messageList").replaceChildren();document.getElementById("messageBody").value="";document.getElementById("messageStatus").textContent="Signed out."; disconnectMedia(); document.getElementById("callList").replaceChildren();
- document.querySelector('.identity').textContent='Sign in to receive your PUN';
- accountStatus.textContent='Signed out locally.';
- if(old)try{const r=await fetch(new URL('/auth/v1/logout',old.url),{method:'POST',headers:{apikey:old.key,Authorization:'Bearer '+old.token}});if(!r.ok)throw Error();accountStatus.textContent='Signed out.';}catch{accountStatus.textContent='Signed out locally; server revocation not confirmed.';}
+
+function button(label, action, className) {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.textContent = label;
+  if (className) element.className = className;
+  element.addEventListener("click", action);
+  return element;
+}
+
+function div(className) {
+  const element = document.createElement("div");
+  if (className) element.className = className;
+  return element;
+}
+
+function listItem(title, detail, actions = []) {
+  const element = document.createElement("article");
+  element.className = "list-item";
+  const words = div();
+  const heading = document.createElement("h3");
+  heading.textContent = title;
+  words.append(heading);
+  if (detail) {
+    const paragraph = document.createElement("p");
+    paragraph.textContent = detail;
+    words.append(paragraph);
+  }
+  element.append(words);
+  if (actions.length) {
+    const actionList = div("actions");
+    actionList.append(...actions);
+    element.append(actionList);
+  }
+  return element;
+}
+
+function timeDisplay(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.valueOf())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  }).format(date);
+}
+
+function updateNetwork() {
+  ui["network-status"].textContent = navigator.onLine ? "Online" : "Offline";
+  ui["network-status"].dataset.online = String(navigator.onLine);
+}
+
+class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request(path, body, { retry = true } = {}) {
+  const owner = session?.user?.id;
+  if (!owner) throw new ApiError("Sign in to continue.", 401);
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      Authorization: `Bearer ${session.access_token}`,
+      ...(body !== undefined && { "Content-Type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+    cache: "no-store",
+  });
+  if (response.status === 401 && retry && owner === session?.user?.id) {
+    const { data } = await auth.refreshSession();
+    if (data.session?.user?.id === owner && session?.user?.id === owner) {
+      session = data.session;
+      return request(path, body, { retry: false });
+    }
+  }
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new ApiError(typeof result.error === "string" ? result.error : "Service temporarily unavailable.", response.status);
+  }
+  return result;
+}
+
+function setAuthControls() {
+  for (const key of ["sign-in", "register", "forgot-password", "logout", "cancel-recovery"]) {
+    ui[key].disabled = !auth || authBusy;
+  }
+  ui["reset-password-form"].querySelector("[type=submit]").disabled = !auth || authBusy;
+}
+
+function showRecovery() {
+  recoveryMode = true;
+  possibleRecovery = false;
+  ui["sign-in-panel"].hidden = false;
+  ui.account.hidden = true;
+  ui["reset-password-form"].hidden = false;
+  ui["account-heading"].textContent = "Set a new password";
+  ui["reset-password-new"].focus();
+  textStatus(ui.accountStatus, "Use at least 12 characters.");
+}
+
+function hideRecovery() {
+  recoveryMode = false;
+  possibleRecovery = false;
+  ui.account.hidden = false;
+  ui["reset-password-form"].hidden = true;
+  ui["account-heading"].textContent = "Sign in";
+  ui["reset-password-form"].reset();
+}
+
+function contactStorageKey(userId = profile?.userId) {
+  return `pcgh-voicebridge-v3-contacts:${userId ?? ""}`;
+}
+
+function loadContacts() {
+  try {
+    const entries = JSON.parse(localStorage.getItem(contactStorageKey()) ?? "[]");
+    return Array.isArray(entries) ? entries.filter(({ name, pun }) =>
+      typeof name === "string" && name.length <= 60 && /^[1-9][0-9]{9}$/.test(pun)).slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveContacts() {
+  try {
+    localStorage.setItem(contactStorageKey(), JSON.stringify(contactList));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function setSignedOut() {
+  session = null;
+  profile = null;
+  calls = [];
+  contactList = [];
+  currentlyConsented.clear();
+  ringSeen.clear();
+  callRetries = null;
+  callListSignature = undefined;
+  disconnectMedia();
+  if (audioContext) {
+    void audioContext.close().catch(() => {});
+    audioContext = null;
+  }
+  messageState = createMessageState();
+  ui.dashboard.hidden = true;
+  ui["sign-in-panel"].hidden = false;
+  ui["identity-pun"].textContent = "—";
+  ui["profile-pun"].textContent = "";
+  ui["profile-email"].textContent = "";
+  ui["verification-panel"].hidden = true;
+  for (const list of [ui.callList, ui["recent-list"], ui["contact-list"], ui.messageList, ui["verification-list"]]) {
+    list.replaceChildren();
+  }
+  for (const form of [ui.dialer, ui["contact-form"], ui.messageForm]) form.reset();
+  for (const element of [ui.status, ui["identity-status"], ui.messageStatus, ui["contacts-status"], ui["verification-status"]]) {
+    textStatus(element, "");
+  }
+  ui.password.value = "";
+  setTabs("Recents");
+  if (!possibleRecovery) hideRecovery();
+}
+
+let profileRequest;
+async function recognizeSession(next) {
+  const id = next?.user?.id;
+  if (!id) {
+    setSignedOut();
+    return;
+  }
+  if (session?.user?.id && session.user.id !== id) setSignedOut();
+  session = next;
+  if (recoveryMode || possibleRecovery || profile?.userId === id || profileRequest?.id === id) return;
+  const pending = { id };
+  profileRequest = pending;
+  try {
+    textStatus(ui.accountStatus, "Restoring your PCGH number…");
+    const { pun } = await request("/api/identity", {});
+    if (profileRequest !== pending || session?.user?.id !== id || recoveryMode || possibleRecovery) return;
+    if (!/^[1-9][0-9]{9}$/.test(pun ?? "")) throw new Error("VoiceBridge did not return a valid PCGH number.");
+    profile = { userId: id, pun };
+    ui["identity-pun"].textContent = pun;
+    ui["profile-pun"].textContent = pun;
+    ui["profile-email"].textContent = session.user.email ?? "";
+    ui["sign-in-panel"].hidden = true;
+    ui.dashboard.hidden = false;
+    ui["call-mode"].querySelector('[value="multilingual"]').disabled = !config.directMultilingual;
+    ui["share-pun"].hidden = typeof navigator.share !== "function";
+    ui["enable-notifications"].hidden = !window.Notification || Notification.permission !== "default";
+    textStatus(ui.accountStatus, "");
+    textStatus(ui.callStatus, "Ready to make or receive a call.");
+    contactList = loadContacts();
+    renderContacts();
+    refreshCallsSoon();
+  } catch {
+    if (profileRequest !== pending || session?.user?.id !== id) return;
+    await auth.signOut({ scope: "local" }).catch(() => {});
+    setSignedOut();
+    textStatus(ui.accountStatus, "Your PCGH number could not be loaded. Confirm your email before signing in.", true);
+  } finally {
+    if (profileRequest === pending) profileRequest = null;
+  }
+}
+
+async function signInOrRegister(register) {
+  if (!auth || authBusy || !ui.account.reportValidity()) return;
+  if (register && ui.password.value.length < 12) {
+    textStatus(ui.accountStatus, "Choose a password with at least 12 characters.", true);
+    ui.password.focus();
+    return;
+  }
+  const email = ui.email.value.trim();
+  const password = ui.password.value;
+  authBusy = true;
+  setAuthControls();
+  textStatus(ui.accountStatus, register ? "Sending confirmation email…" : "Signing in…");
+  try {
+    if (register) {
+      const { error } = await auth.signUp({ email, password, options: { emailRedirectTo: accountRedirect() } });
+      if (error) throw error;
+      textStatus(ui.accountStatus, "If this address can register, a confirmation link will arrive by email.");
+    } else {
+      const { error } = await auth.signInWithPassword({ email, password });
+      if (error) throw error;
+    }
+  } catch {
+    textStatus(ui.accountStatus, register
+      ? "Registration is unavailable right now. Try again shortly."
+      : "Sign-in failed. Check your credentials and confirm your email.", true);
+  } finally {
+    ui.password.value = "";
+    authBusy = false;
+    setAuthControls();
+  }
+}
+
+async function sendRecovery() {
+  if (!auth || authBusy || !ui.email.reportValidity()) return;
+  authBusy = true;
+  setAuthControls();
+  textStatus(ui.accountStatus, "Requesting a password reset link…");
+  try {
+    const { error } = await auth.resetPasswordForEmail(ui.email.value.trim(), { redirectTo: accountRedirect(true) });
+    if (error) throw error;
+    textStatus(ui.accountStatus, "If the address has an account, you’ll receive a reset link. Open it in this browser.");
+  } catch {
+    textStatus(ui.accountStatus, "Password reset is unavailable right now. Try again shortly.", true);
+  } finally {
+    authBusy = false;
+    setAuthControls();
+  }
+}
+
+async function completeRecovery(event) {
+  event.preventDefault();
+  if (!auth || authBusy || !recoveryMode || !ui["reset-password-form"].reportValidity()) return;
+  const password = ui["reset-password-new"].value;
+  if (password !== ui["reset-password-confirm"].value) {
+    textStatus(ui.accountStatus, "The passwords don’t match.", true);
+    ui["reset-password-confirm"].focus();
+    return;
+  }
+  authBusy = true;
+  setAuthControls();
+  try {
+    const { error } = await auth.updateUser({ password });
+    if (error) throw error;
+    await auth.signOut({ scope: "local" });
+    setSignedOut();
+    textStatus(ui.accountStatus, "Password updated. Sign in with your new password.");
+    ui["sign-in"].focus();
+  } catch {
+    textStatus(ui.accountStatus, "The password could not be updated. Request another reset link if this one expired.", true);
+  } finally {
+    authBusy = false;
+    setAuthControls();
+  }
+}
+
+async function signOut() {
+  if (!auth || authBusy) return;
+  authBusy = true;
+  setAuthControls();
+  const active = calls.find((call) => call.state === "accepted");
+  const outgoing = calls.find((call) => call.state === "ringing" && call.caller_id === profile?.userId);
+  disconnectMedia();
+  if (active || outgoing) {
+    const call = active ?? outgoing;
+    await request("/api/direct-calls", { id: call.id, action: active ? "end" : "cancel" }).catch(() => {});
+  }
+  const result = await auth.signOut({ scope: "local" }).catch(() => ({ error: true }));
+  setSignedOut();
+  authBusy = false;
+  setAuthControls();
+  textStatus(ui.accountStatus, result.error ? "Signed out here. Server revocation could not be confirmed." : "Signed out.");
+  ui.email.focus();
+}
+
+function peerName(pun) {
+  return contactList.find((contact) => contact.pun === pun)?.name ?? pun ?? "VoiceBridge user";
+}
+
+function callerConsentKey(id) {
+  return `pcgh-voicebridge-v3-active:${profile?.userId}:${id}`;
+}
+
+function allowMicrophone(id) {
+  currentlyConsented.add(id);
+  try {
+    sessionStorage.setItem(callerConsentKey(id), "1");
+  } catch {
+    // Microphone consent remains available for the current page.
+  }
+}
+
+function microphoneAllowed(id) {
+  if (currentlyConsented.has(id)) return true;
+  try {
+    return sessionStorage.getItem(callerConsentKey(id)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function clearMicrophoneConsent(id) {
+  currentlyConsented.delete(id);
+  try {
+    sessionStorage.removeItem(callerConsentKey(id));
+  } catch {
+    // Browser storage may be unavailable.
+  }
+}
+
+function currentCall() {
+  return calls.find((call) => call.state === "accepted");
+}
+
+function callDirection(call) {
+  return call.recipient_id === profile?.userId ? "Incoming" : "Outgoing";
+}
+
+function callDuration(call) {
+  const start = Date.parse(call.accepted_at);
+  const end = Date.parse(call.ended_at);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return "";
+  const seconds = Math.max(0, Math.floor((end - start) / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function setTranslationVisibility() {
+  const inCall = currentCall();
+  const translates = inCall?.mode === "multilingual";
+  ui["translation-settings"].hidden = !(translates || ui["call-mode"].value === "multilingual");
+  ui["captions-panel"].hidden = !translates;
+  ui["microphone-notice"].textContent = translates || ui["call-mode"].value === "multilingual"
+    ? "Multilingual calls also send microphone audio to the translation service."
+    : "Calling or accepting shares microphone audio with the other participant.";
+}
+
+function renderCalls() {
+  if (!profile) return;
+  const signature = JSON.stringify([calls, contactList, callActionBusy]);
+  if (signature === callListSignature) return;
+  callListSignature = signature;
+  ui.callList.replaceChildren();
+  ui["recent-list"].replaceChildren();
+  const liveCalls = calls.filter((call) => activeStates.has(call.state));
+  const archivedCalls = calls.filter((call) => !activeStates.has(call.state));
+  const live = currentCall();
+  document.querySelector(".workspace").toggleAttribute("data-call-present", liveCalls.length > 0);
+  ui["active-call"].hidden = !live;
+  ui.check.disabled = callActionBusy || liveCalls.length > 0 || !navigator.onLine;
+
+  for (const call of liveCalls) {
+    const incoming = callDirection(call) === "Incoming";
+    const labels = [];
+    let detail;
+    if (call.state === "ringing" && incoming) {
+      labels.push(button("Accept", () => void callAction({ id: call.id, action: "accept" }), "primary"));
+      labels.push(button("Decline", () => void callAction({ id: call.id, action: "decline" })));
+      detail = call.mode === "multilingual"
+        ? "Incoming multilingual call. Accepting shares audio with the translation service."
+        : "Incoming call";
+      ring(call);
+    } else if (call.state === "ringing") {
+      labels.push(button("Cancel call", () => void callAction({ id: call.id, action: "cancel" })));
+      detail = "Calling…";
+    } else {
+      if (!microphoneAllowed(call.id)) {
+        labels.push(button("Resume call", () => {
+          allowMicrophone(call.id);
+          void enableAudio();
+          callListSignature = undefined;
+          renderCalls();
+          void joinMedia(call);
+        }, "primary"));
+      }
+      detail = call.mode === "multilingual" ? "Multilingual call" : "Voice call";
+    }
+    for (const control of labels) control.disabled = callActionBusy;
+    const item = listItem(peerName(call.peerPun), detail, labels);
+    item.toggleAttribute("data-incoming", incoming && call.state === "ringing");
+    ui.callList.append(item);
+  }
+
+  const stateLabel = {
+    ended: "Ended", declined: "Declined", missed: "Missed", cancelled: "Cancelled", canceled: "Cancelled",
+  };
+  for (const call of archivedCalls) {
+    const detail = [
+      callDirection(call),
+      stateLabel[call.state] ?? call.state,
+      timeDisplay(call.created_at),
+      callDuration(call),
+    ].filter(Boolean).join(" · ");
+    const actions = call.peerPun ? [button("Dial", () => selectDialNumber(call.peerPun))] : [];
+    ui["recent-list"].append(listItem(peerName(call.peerPun), detail, actions));
+  }
+  textStatus(ui["recent-status"], archivedCalls.length ? "" : "No completed calls yet.");
+  setTranslationVisibility();
+}
+
+async function callAction(body) {
+  if (!profile || callActionBusy) return;
+  if (!navigator.onLine) {
+    textStatus(ui.callStatus, "Reconnect to the internet to update this call.", true);
+    return;
+  }
+  const owner = profile;
+  if (["dial", "accept"].includes(body.action)) void enableAudio({ quiet: true });
+  callActionBusy = true;
+  renderCalls();
+  try {
+    const { call } = await request("/api/direct-calls", body);
+    if (profile !== owner) return;
+    if (["dial", "accept"].includes(body.action) && call?.id) allowMicrophone(call.id);
+    if (body.action === "end") {
+      clearMicrophoneConsent(body.id);
+      disconnectMedia();
+    }
+    if (body.action === "dial") {
+      ui.pun.value = "";
+      textStatus(ui.status, "");
+    }
+    if (call?.id) {
+      calls = [call, ...calls.filter(({ id }) => id !== call.id)];
+      syncMedia();
+    }
+  } catch (error) {
+    if (profile === owner) textStatus(body.action === "dial" ? ui.status : ui.callStatus, error.message, true);
+  } finally {
+    callActionBusy = false;
+    renderCalls();
+    refreshCallsSoon();
+  }
+}
+
+async function enableAudio({ quiet = false } = {}) {
+  const Context = window.AudioContext ?? window.webkitAudioContext;
+  try {
+    if (Context && !audioContext) audioContext = new Context();
+    const resume = audioContext?.resume();
+    const playback = activeMedia?.room.startAudio();
+    await Promise.all([resume, playback]);
+    if (!quiet) textStatus(ui.callStatus, "Ringing and call audio enabled.");
+    if (callRetries) {
+      callRetries = null;
+      syncMedia();
+    }
+  } catch {
+    if (!quiet) textStatus(ui.callStatus, "The browser blocked audio. Allow sound and try again.", true);
+  }
+}
+
+function ring(call) {
+  if (ringSeen.has(call.id)) return;
+  ringSeen.add(call.id);
+  if (audioContext?.state === "running") {
+    const tone = audioContext.createOscillator();
+    const volume = audioContext.createGain();
+    volume.gain.value = 0.08;
+    tone.frequency.value = 460;
+    tone.connect(volume).connect(audioContext.destination);
+    tone.start();
+    tone.stop(audioContext.currentTime + 0.55);
+  }
+  if (document.hidden && window.Notification?.permission === "granted") {
+    try {
+      const notification = new Notification("Incoming VoiceBridge call", { body: "Open the call dashboard to answer.", tag: "voicebridge-call" });
+      notification.onclick = () => {
+        window.focus();
+        notification.close();
+      };
+    } catch {
+      // This platform may restrict notifications to installed apps.
+    }
+  }
+}
+
+function disconnectMedia() {
+  const media = activeMedia;
+  activeMedia = null;
+  if (!media) return;
+  clearInterval(media.heartbeat);
+  media.translation?.close();
+  void media.room.disconnect().catch(() => {});
+  ui.remoteAudio.replaceChildren();
+  ui["caption-list"].replaceChildren();
+  ui["captions-empty"].hidden = false;
+  ui["mute-call"].disabled = false;
+  ui["mute-call"].setAttribute("aria-pressed", "false");
+  ui["mute-call"].textContent = "Mute";
+  textStatus(ui["translation-status"], "");
+}
+
+function syncMedia() {
+  const call = currentCall();
+  if (activeMedia && activeMedia.id !== call?.id) {
+    clearMicrophoneConsent(activeMedia.id);
+    disconnectMedia();
+    textStatus(ui.callStatus, "Call ended.");
+  }
+  if (call && !activeMedia && microphoneAllowed(call.id)) void joinMedia(call);
+}
+
+function receiveCaption(media, { id, from, to, speaker, text, translation }) {
+  if (activeMedia !== media || typeof text !== "string" || text.length > 3000 || typeof id !== "string") return;
+  const key = `${speaker}:${id}`;
+  let entry = media.captions.get(key);
+  if (!entry) {
+    const item = document.createElement("li");
+    item.className = "caption";
+    const label = document.createElement("small");
+    const original = document.createElement("p");
+    original.dataset.original = "";
+    const translated = document.createElement("p");
+    item.append(label, original, translated);
+    ui["caption-list"].append(item);
+    media.captions.set(key, entry = { item, label, original, translated });
+    ui["captions-empty"].hidden = true;
+    if (media.captions.size > 100) {
+      const oldest = media.captions.keys().next().value;
+      media.captions.get(oldest).item.remove();
+      media.captions.delete(oldest);
+    }
+  }
+  entry.label.textContent = `${speaker === profile?.userId ? "You" : "Guest"} · ${from} → ${to}`;
+  entry.original.textContent = text;
+  entry.original.lang = from;
+  entry.translated.textContent = translation ?? "Translating…";
+  entry.translated.lang = to;
+  ui["caption-list"].scrollTop = ui["caption-list"].scrollHeight;
+}
+
+function speechSettings() {
+  return { from: ui["source-language"].value, listen: ui["target-language"].value };
+}
+
+async function connectTranslation(media, call, track) {
+  const owner = profile;
+  try {
+    if (!audioContext) await enableAudio({ quiet: true });
+    if (!audioContext || !track || activeMedia !== media || profile !== owner) throw new Error();
+    const { createDirectSpeech } = await import("./speech-transport.js");
+    const peerId = call.caller_id === owner.userId ? call.recipient_id : call.caller_id;
+    const translation = await createDirectSpeech({
+      room: media.room, context: audioContext, track, callId: call.id,
+      memberId: owner.userId, peerId,
+      getToken: () => session?.access_token,
+      isActive: () => activeMedia === media && profile === owner,
+      settings: speechSettings(),
+      playback: ui["playback-mode"].value,
+      onCaption: (caption) => receiveCaption(media, caption),
+      onState: (state) => {
+        if (activeMedia === media) textStatus(ui["translation-status"], state);
+      },
+      onUnavailable: () => {
+        if (activeMedia !== media) return;
+        useOriginalAudio(media, true);
+        textStatus(ui["translation-status"], "Translation unavailable. Original voice is active.");
+      },
+      onOriginalAudio: (audible) => useOriginalAudio(media, audible),
+    });
+    if (activeMedia !== media) {
+      translation.close();
+      return;
+    }
+    media.translation = translation;
+    media.translation.setMuted(media.muted);
+  } catch {
+    if (activeMedia === media) {
+      useOriginalAudio(media, true);
+      textStatus(ui["translation-status"], "Translation could not start. Original voice is active.");
+    }
+  }
+}
+
+function useOriginalAudio(media, audible) {
+  if (activeMedia !== media) return;
+  media.originalAudio = audible;
+  for (const audio of ui.remoteAudio.querySelectorAll("audio")) {
+    audio.muted = !audible;
+  }
+}
+
+async function heartbeat(media, call) {
+  if (activeMedia !== media || media.heartbeatPending) return;
+  media.heartbeatPending = true;
+  try {
+    await request("/api/direct-calls", { action: "heartbeat", id: call.id });
+  } catch (error) {
+    if ([403, 404, 409, 410].includes(error.status) && activeMedia === media) {
+      disconnectMedia();
+      clearMicrophoneConsent(call.id);
+      refreshCallsSoon();
+    }
+    throw error;
+  } finally {
+    media.heartbeatPending = false;
+  }
+}
+
+async function joinMedia(call) {
+  if (!profile || !liveKit || activeMedia || !navigator.onLine) return;
+  const retry = callRetries?.id === call.id ? callRetries : { id: call.id, failures: 0, at: 0 };
+  if (retry.failures >= 5 || retry.at > Date.now()) return;
+  const owner = profile;
+  const room = new liveKit.Room({
+    adaptiveStream: true,
+    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    publishDefaults: { audioPreset: { maxBitrate: 16000 }, dtx: true, red: false },
+  });
+  const media = { id: call.id, room, captions: new Map(), originalAudio: true, muted: false };
+  activeMedia = media;
+  ui["mute-call"].disabled = true;
+  textStatus(ui.callStatus, "Connecting audio…");
+  textStatus(ui["connection-quality"], "Checking connection");
+
+  room.on(liveKit.RoomEvent.TrackSubscribed, (track) => {
+    if (activeMedia !== media || track.kind !== liveKit.Track.Kind.Audio) return;
+    const audio = track.attach();
+    audio.muted = !media.originalAudio;
+    audio.setAttribute("playsinline", "");
+    ui.remoteAudio.append(audio);
+  });
+  room.on(liveKit.RoomEvent.TrackUnsubscribed, (track) => {
+    track.detach().forEach((audio) => audio.remove());
+  });
+  room.on(liveKit.RoomEvent.ConnectionQualityChanged, (quality, participant) => {
+    if (activeMedia !== media || participant !== room.localParticipant) return;
+    const labels = { excellent: "Excellent", good: "Good", poor: "Poor", lost: "Connection lost", unknown: "Checking connection" };
+    textStatus(ui["connection-quality"], labels[quality] ?? "Checking connection");
+  });
+  room.on(liveKit.RoomEvent.Reconnecting, () => {
+    if (activeMedia === media) {
+      textStatus(ui.callStatus, "Network interrupted. Reconnecting…");
+      textStatus(ui["connection-quality"], "Reconnecting");
+    }
+  });
+  room.on(liveKit.RoomEvent.Reconnected, () => {
+    if (activeMedia === media) {
+      textStatus(ui.callStatus, "Call audio recovered.");
+      void heartbeat(media, call).catch(() => {});
+    }
+  });
+  room.on(liveKit.RoomEvent.AudioPlaybackStatusChanged, () => {
+    if (activeMedia === media && !room.canPlaybackAudio) textStatus(ui.callStatus, "Select Enable ringing and audio to hear the call.");
+  });
+  room.on(liveKit.RoomEvent.Disconnected, () => {
+    if (activeMedia !== media) return;
+    disconnectMedia();
+    textStatus(ui.callStatus, "Audio disconnected. Checking whether the call is still active.");
+    refreshCallsSoon();
+  });
+
+  try {
+    await heartbeat(media, call);
+    const credentials = await request("/api/direct-media", { id: call.id });
+    if (activeMedia !== media || profile !== owner) return;
+    await room.connect(credentials.url, credentials.token);
+    if (activeMedia !== media || profile !== owner) {
+      await room.disconnect();
+      return;
+    }
+    const publication = await room.localParticipant.setMicrophoneEnabled(true);
+    if (activeMedia !== media) return;
+    await room.startAudio().catch(() => {});
+    if (activeMedia !== media) return;
+    media.heartbeat = setInterval(() => void heartbeat(media, call).catch(() => {}), 30_000);
+    callRetries = null;
+    ui["mute-call"].disabled = false;
+    textStatus(ui.callStatus, room.canPlaybackAudio ? "Voice connected." : "Select Enable ringing and audio to hear the call.");
+    if (call.mode === "multilingual") void connectTranslation(media, call, publication?.track?.mediaStreamTrack);
+  } catch (error) {
+    if (activeMedia !== media) return;
+    disconnectMedia();
+    const requiresPermission = ["NotAllowedError", "PermissionDeniedError", "SecurityError"].includes(error.name);
+    if (requiresPermission) {
+      clearMicrophoneConsent(call.id);
+      callListSignature = undefined;
+      renderCalls();
+      textStatus(ui.callStatus, "Microphone access was denied. Allow access in your browser, then select Resume call.", true);
+      return;
+    }
+    retry.failures += 1;
+    retry.at = Date.now() + Math.min(30_000, 2000 * (2 ** (retry.failures - 1)));
+    callRetries = retry;
+    textStatus(ui.callStatus, retry.failures >= 5 ? "Audio recovery paused. Enable ringing and audio to retry." : "Voice connection failed. Retrying…", true);
+  }
+}
+
+async function refreshCalls() {
+  if (!profile || callPollOwner || !navigator.onLine) return;
+  const owner = profile;
+  callPollOwner = owner;
+  try {
+    const data = await request("/api/direct-calls");
+    if (profile !== owner) return;
+    calls = data.calls;
+    if (!Array.isArray(calls)) throw new Error("Call history is unavailable.");
+    const ids = new Set(calls.filter((call) => activeStates.has(call.state)).map(({ id }) => id));
+    for (const id of currentlyConsented) if (!ids.has(id)) clearMicrophoneConsent(id);
+    for (const id of ringSeen) if (!ids.has(id)) ringSeen.delete(id);
+    renderCalls();
+    syncMedia();
+  } catch (error) {
+    if (profile === owner) textStatus(ui.callStatus, error.message, true);
+  } finally {
+    if (callPollOwner === owner) callPollOwner = null;
+  }
+}
+
+function refreshCallsSoon(delay = 0) {
+  clearTimeout(callPoll);
+  callPoll = setTimeout(async () => {
+    await refreshCalls();
+    const interval = !navigator.onLine ? 15_000 : document.hidden ? 10_000 : activeMedia ? 4500 : 3000;
+    if (profile) refreshCallsSoon(interval);
+  }, delay);
+}
+
+async function muteCall() {
+  const media = activeMedia;
+  if (!media) return;
+  ui["mute-call"].disabled = true;
+  const muted = !media.muted;
+  if (muted) media.translation?.setMuted(true);
+  try {
+    await media.room.localParticipant.setMicrophoneEnabled(!muted);
+    if (activeMedia !== media) return;
+    media.muted = muted;
+    media.translation?.setMuted(muted);
+    ui["mute-call"].setAttribute("aria-pressed", String(muted));
+    ui["mute-call"].textContent = muted ? "Unmute" : "Mute";
+  } catch {
+    media.translation?.setMuted(media.muted);
+    if (activeMedia === media) textStatus(ui.callStatus, "Microphone state couldn’t be updated.", true);
+  } finally {
+    if (activeMedia === media) ui["mute-call"].disabled = false;
+  }
+}
+
+function selectDialNumber(pun) {
+  ui.pun.value = pun;
+  ui.pun.focus();
+  ui.pun.scrollIntoView({ block: "center" });
+}
+
+function renderContacts() {
+  ui["contact-list"].replaceChildren();
+  if (!contactList.length) {
+    const empty = document.createElement("p");
+    empty.className = "status";
+    empty.textContent = "No contacts yet.";
+    ui["contact-list"].append(empty);
+  }
+  for (const { name, pun } of contactList) {
+    ui["contact-list"].append(listItem(name, pun, [
+      button("Dial", () => selectDialNumber(pun)),
+      button("Edit", () => {
+        ui["contact-label"].value = name;
+        ui["contact-pun"].value = pun;
+        ui["contact-label"].focus();
+      }),
+      button("Remove", () => {
+        contactList = contactList.filter((contact) => contact.pun !== pun);
+        const saved = saveContacts();
+        textStatus(ui["contacts-status"], saved ? "Contact removed." : "Removed for this session. Browser storage is unavailable.");
+        renderContacts();
+        renderCalls();
+      }),
+    ]));
+  }
+}
+
+async function addContact(event) {
+  event.preventDefault();
+  if (!profile) return;
+  const owner = profile;
+  const submit = ui["contact-form"].querySelector("button");
+  const name = ui["contact-label"].value.trim();
+  if (!name) {
+    textStatus(ui["contacts-status"], "Enter a contact name.", true);
+    return;
+  }
+  submit.disabled = true;
+  try {
+    const raw = ui["contact-pun"].value.trim();
+    const existing = contactList.find(({ pun }) => pun === raw);
+    const { pun } = existing ?? await request("/api/identity", { action: "lookup", pun: raw });
+    if (profile !== owner) return;
+    if (!/^[1-9][0-9]{9}$/.test(pun ?? "")) throw new Error("This PCGH number could not be verified.");
+    const remaining = contactList.filter((contact) => contact.pun !== pun);
+    if (remaining.length >= 200) throw new Error("Remove a contact before saving another.");
+    contactList = [...remaining, { name, pun }].sort((left, right) => left.name.localeCompare(right.name));
+    const saved = saveContacts();
+    ui["contact-form"].reset();
+    textStatus(ui["contacts-status"], saved ? "Contact saved." : "Contact saved for this session. Browser storage is unavailable.");
+    renderContacts();
+    renderCalls();
+  } catch (error) {
+    if (profile === owner) textStatus(ui["contacts-status"], error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+function createMessageState() {
+  return { items: new Map(), nextCursor: null, loaded: false, busy: false, pending: new Map() };
+}
+
+function renderMessages() {
+  const byPeer = new Map();
+  const sorted = [...messageState.items.values()].sort((first, second) => Date.parse(second.created_at) - Date.parse(first.created_at));
+  for (const item of sorted) {
+    const peer = item.peerPun ?? "";
+    if (!byPeer.has(peer)) byPeer.set(peer, []);
+    byPeer.get(peer).push(item);
+  }
+  ui.messageList.replaceChildren();
+  for (const [pun, notes] of byPeer) {
+    const group = document.createElement("section");
+    group.className = "message-group";
+    const heading = document.createElement("h3");
+    heading.textContent = peerName(pun || null);
+    group.append(heading);
+    for (const note of notes) {
+      const item = listItem(note.direction === "incoming" ? "Received" : "Sent", timeDisplay(note.created_at));
+      const body = document.createElement("p");
+      body.dataset.messageBody = "";
+      body.textContent = note.body;
+      item.firstElementChild.append(body);
+      group.append(item);
+    }
+    if (pun) group.append(button("Reply", () => {
+      ui.messagePun.value = pun;
+      ui.messageBody.focus();
+    }));
+    ui.messageList.append(group);
+  }
+  ui["older-messages"].hidden = !messageState.nextCursor;
+  textStatus(ui.messageStatus, sorted.length || !messageState.loaded ? "" : "No messages yet.");
+}
+
+async function refreshMessages(older = false) {
+  if (!profile || selectedTab !== "Messages" || messageState.busy || !navigator.onLine) return;
+  if (older && !messageState.nextCursor) return;
+  const current = messageState;
+  current.busy = true;
+  ui["older-messages"].disabled = true;
+  try {
+    const url = new URL("/api/messages", location.origin);
+    if (older) url.searchParams.set("before", current.nextCursor);
+    const { messages, nextCursor } = await request(url);
+    if (messageState !== current) return;
+    for (const item of messages) {
+      if (typeof item.id === "string") current.items.set(item.id, item);
+    }
+    if (older || !current.loaded || current.items.size <= messages.length) current.nextCursor = nextCursor;
+    current.loaded = true;
+    renderMessages();
+  } catch (error) {
+    if (messageState === current) textStatus(ui.messageStatus, error.message, true);
+  } finally {
+    current.busy = false;
+    ui["older-messages"].disabled = false;
+  }
+}
+
+async function sendMessage(event) {
+  event.preventDefault();
+  if (!profile) return;
+  const submit = ui.messageForm.querySelector("[type=submit]");
+  if (submit.disabled) return;
+  if (!navigator.onLine) {
+    textStatus(ui.messageStatus, "You’re offline. Your draft is ready to send when you reconnect.", true);
+    return;
+  }
+  const current = messageState;
+  const pun = ui.messagePun.value.trim();
+  const body = ui.messageBody.value.trim();
+  if (!body) {
+    textStatus(ui.messageStatus, "Write a message before sending.", true);
+    return;
+  }
+  const key = JSON.stringify([pun, body]);
+  const idempotencyKey = current.pending.get(key) ?? crypto.randomUUID();
+  current.pending.set(key, idempotencyKey);
+  if (current.pending.size > 12) current.pending.delete(current.pending.keys().next().value);
+  submit.disabled = true;
+  try {
+    const { message } = await request("/api/messages", { pun, body, idempotencyKey });
+    if (messageState !== current) return;
+    current.pending.delete(key);
+    if (message?.id) current.items.set(message.id, message);
+    if (ui.messageBody.value.trim() === body && ui.messagePun.value.trim() === pun) ui.messageBody.value = "";
+    renderMessages();
+    textStatus(ui.messageStatus, "Message sent.");
+    void refreshMessages();
+  } catch (error) {
+    if (messageState === current) textStatus(ui.messageStatus, error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+async function refreshVerification() {
+  const owner = profile;
+  if (!owner || selectedTab !== "Identity" || verificationPoll || !navigator.onLine) return;
+  verificationPoll = owner;
+  try {
+    const { challenges } = await request("/api/verification");
+    if (profile !== owner || selectedTab !== "Identity") return;
+    ui["verification-panel"].hidden = false;
+    ui["verification-list"].replaceChildren();
+    for (const challenge of challenges) {
+      if (Date.parse(challenge.expiresAt) > Date.now()) {
+        const item = listItem(challenge.code, `${challenge.purpose} · Expires ${timeDisplay(challenge.expiresAt)}`);
+        ui["verification-list"].append(item);
+      }
+    }
+    textStatus(ui["verification-status"], ui["verification-list"].children.length ? "" : "No active verification codes.");
+  } catch (error) {
+    if (profile === owner && [404, 503].includes(error.status)) {
+      ui["verification-panel"].hidden = true;
+      ui["verification-list"].replaceChildren();
+    }
+  } finally {
+    if (verificationPoll === owner) verificationPoll = null;
+  }
+}
+
+function setTabs(tab) {
+  selectedTab = tab;
+  for (const control of document.querySelectorAll("[data-tab]")) {
+    const selected = control.dataset.tab === tab;
+    control.setAttribute("aria-pressed", String(selected));
+    tabPanels[control.dataset.tab].hidden = !selected;
+  }
+  if (tab === "Messages") void refreshMessages();
+  if (tab === "Identity") void refreshVerification();
+  else ui["verification-list"].replaceChildren();
+}
+
+ui.account.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void signInOrRegister(false);
+});
+ui.register.addEventListener("click", () => void signInOrRegister(true));
+ui["forgot-password"].addEventListener("click", () => void sendRecovery());
+ui["reset-password-form"].addEventListener("submit", (event) => void completeRecovery(event));
+ui["cancel-recovery"].addEventListener("click", () => {
+  hideRecovery();
+  void signOut();
+});
+ui.logout.addEventListener("click", () => void signOut());
+ui["copy-pun"].addEventListener("click", async () => {
+  if (!profile) return;
+  try {
+    await navigator.clipboard.writeText(profile.pun);
+    textStatus(ui["identity-status"], "PCGH number copied.");
+  } catch {
+    textStatus(ui["identity-status"], "Select the PCGH number to copy it.", true);
+  }
+});
+ui["share-pun"].addEventListener("click", async () => {
+  try {
+    await navigator.share({ title: "VoiceBridge", text: `My PCGH number is ${profile.pun}.` });
+  } catch (error) {
+    if (error.name !== "AbortError") textStatus(ui["identity-status"], "Sharing is unavailable on this device.", true);
+  }
 });
 
-let room=null, mediaId=null, joining=false, polling=false, audioContext=null, lastRing=null;
-let recoveryId=null, failures=0, retryAt=0;
-const callStatus=document.getElementById('callStatus'), callList=document.getElementById('callList');
-async function requestCall(path,body){
- if(!session)throw Error('Sign in first.');
- const r=await fetch(path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+session.token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
- const data=await r.json();if(!r.ok)throw Error(data.error||'Call unavailable');return data;
-}
-function disconnectMedia(){const old=room;room=null;mediaId=null;if(old)old.disconnect();document.getElementById('remoteAudio').replaceChildren();}
-async function joinMedia(id){
- if(recoveryId!==id){recoveryId=id;failures=0;retryAt=0;}
- if(joining||mediaId===id||!navigator.onLine||failures>=5||Date.now()<retryAt)return;
- const owner=session;
- joining=true;
- try{
- disconnectMedia();
- const data=await requestCall('/api/direct-media',{id});
- if(!session||session!==owner) return;
- const lk=window.LivekitClient;if(!lk)throw Error('Audio SDK unavailable');
- const next=new lk.Room({adaptiveStream:true, audioCaptureDefaults:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1},publishDefaults:{audioPreset:{maxBitrate:16000},dtx:true,red:false}});room=next;
- next.on(lk.RoomEvent.TrackSubscribed,track=>{if(track.kind==='audio')document.getElementById('remoteAudio').append(track.attach());});
- next.on(lk.RoomEvent.TrackUnsubscribed,track=>track.detach().forEach(el=>el.remove()));
- next.on(lk.RoomEvent.Reconnecting,()=>{if(room===next)callStatus.textContent='Connection interrupted. Reconnecting…';});
- next.on(lk.RoomEvent.Reconnected,()=>{if(room===next)callStatus.textContent='Voice connection restored.';});
- next.on(lk.RoomEvent.Disconnected,()=>{if(room===next){room=null;mediaId=null;document.getElementById('remoteAudio').replaceChildren();callStatus.textContent='Voice disconnected. Checking call status…';}});
- await next.connect(data.url,data.token);
- if(session!==owner||room!==next){await next.disconnect();return;}
- await next.localParticipant.setMicrophoneEnabled(true);
- await next.startAudio().catch(()=>{});
- if(session!==owner||room!==next){await next.disconnect();return;}
- mediaId=id;failures=0;retryAt=0;callStatus.textContent='Voice connected. Enable audio if playback is blocked.';
- }catch(e){disconnectMedia();failures++;retryAt=Date.now()+Math.min(30000,2000*2**(failures-1));callStatus.textContent=failures>=5?'Automatic recovery paused. Enable call audio to retry.': 'Voice connection failed. Retrying with backoff.';}finally{joining=false;}
-}
-document.getElementById('enableAudio').addEventListener('click',async()=>{
- try{failures=0;retryAt=0;audioContext ||= new AudioContext();await audioContext.resume();if(room)await room.startAudio();callStatus.textContent='Audio enabled.';refreshCalls();}catch{callStatus.textContent='Audio permission unavailable.';}
+document.querySelectorAll("[data-digit]").forEach((control) => control.addEventListener("click", () => {
+  if (ui.pun.value.length < ui.pun.maxLength) ui.pun.value += control.dataset.digit;
+  ui.pun.focus();
+}));
+ui.backspace.addEventListener("click", () => {
+  ui.pun.value = ui.pun.value.slice(0, -1);
+  ui.pun.focus();
 });
-function ring(id){if(lastRing===id||!audioContext||audioContext.state!=='running')return;lastRing=id;const o=audioContext.createOscillator(),g=audioContext.createGain();g.gain.value=.08;o.frequency.value=440;o.connect(g).connect(audioContext.destination);o.start();o.stop(audioContext.currentTime+.5);}
-async function callAction(body){
- try{await requestCall('/api/direct-calls',body);if(body.action==='end')disconnectMedia();await refreshCalls();}catch(e){callStatus.textContent=e.message;}
-}
-async function refreshCalls(){
- if(!session||polling)return;polling=true;const current=session;
- try{
- const {calls}=await requestCall('/api/direct-calls');if(session!==current)return;
- callList.replaceChildren();
- for(const c of calls){
- const incoming=c.recipient_id===session.userId;
- const line=document.createElement('p');line.textContent=(incoming?'Incoming':'Outgoing')+' · '+c.state+' · '+new Date(c.created_at).toLocaleString();
- const add=(label,action)=>{const b=document.createElement('button');b.textContent=label;b.addEventListener('click',()=>callAction({id:c.id,action}));line.append(' ',b);};
- if(c.state==='ringing'){if(incoming){add('Accept','accept');add('Decline','decline');ring(c.id);}else add('Cancel','cancel');}
- if(c.state==='accepted')add('End','end');
- callList.append(line);
- }
- const active=calls.find(c=>c.state==='accepted');
- if(active){if(mediaId!==active.id&&!joining)await joinMedia(active.id);}else if(room&&!joining)disconnectMedia();
- }catch(e){callStatus.textContent=e.message;}finally{polling=false;}
-}
-let pollDelay=3000;
-async function pollLoop(){
- try{if(navigator.onLine&&session)await refreshCalls();}finally{
- pollDelay=!navigator.onLine?15000:room?5000:document.hidden?10000:3000;
- setTimeout(pollLoop,pollDelay);
- }
-}
-window.addEventListener('online',()=>refreshCalls());
-window.addEventListener('offline',()=>{callStatus.textContent='Network unavailable. Waiting for connection.';});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCalls();});
-setTimeout(pollLoop,3000);
+ui.clear.addEventListener("click", () => {
+  ui.pun.value = "";
+  ui.pun.focus();
+  textStatus(ui.status, "");
+});
+ui.dialer.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void callAction({ action: "dial", pun: ui.pun.value, mode: ui["call-mode"].value });
+});
+ui["call-mode"].addEventListener("change", setTranslationVisibility);
+ui["source-language"].addEventListener("change", () => activeMedia?.translation?.update(speechSettings()));
+ui["target-language"].addEventListener("change", () => activeMedia?.translation?.update(speechSettings()));
+ui["playback-mode"].addEventListener("change", () => activeMedia?.translation?.setPlayback(ui["playback-mode"].value));
+ui["mute-call"].addEventListener("click", () => void muteCall());
+ui["hang-up"].addEventListener("click", () => {
+  const active = currentCall();
+  if (active) void callAction({ id: active.id, action: "end" });
+});
+ui.enableAudio.addEventListener("click", () => void enableAudio());
+ui["enable-notifications"].addEventListener("click", async () => {
+  try {
+    const permission = await Notification.requestPermission();
+    ui["enable-notifications"].hidden = permission !== "default";
+    textStatus(ui.callStatus, permission === "granted"
+      ? "Incoming call notifications are enabled while this page is open."
+      : "Tab notifications were not enabled.");
+  } catch {
+    textStatus(ui.callStatus, "This browser cannot show tab notifications.", true);
+  }
+});
 
-let messageBusy=false;
-async function refreshMessages(){
- if(!session||messageBusy||document.getElementById('messagePanel').hidden)return;
- const owner=session;messageBusy=true;
- try{
- const {messages}=await requestCall('/api/messages');if(owner!==session)return;
- const list=document.getElementById('messageList');list.replaceChildren();
- for(const m of messages){const item=document.createElement('article'),heading=document.createElement('strong'),body=document.createElement('p');heading.textContent=(m.direction==='incoming'?'From ':'To ')+(m.peerPun||'Unknown')+' · '+new Date(m.created_at).toLocaleString();body.textContent=m.body;item.append(heading,body);list.append(item);}
- document.getElementById('messageStatus').textContent=messages.length?'Latest messages':'No messages yet.';
- }catch(e){if(owner===session)document.getElementById('messageStatus').textContent=e.message;}finally{messageBusy=false;}
-}
-document.getElementById('messageForm').addEventListener('submit',async e=>{
- e.preventDefault();const owner=session,button=e.currentTarget.querySelector('button');button.disabled=true;
- try{await requestCall('/api/messages',{pun:document.getElementById('messagePun').value,body:document.getElementById('messageBody').value});if(owner!==session)return;document.getElementById('messageBody').value='';await refreshMessages();}catch(e){if(owner===session)document.getElementById('messageStatus').textContent=e.message;}finally{button.disabled=false;}
+document.querySelectorAll("[data-tab]").forEach((control) => control.addEventListener("click", () => setTabs(control.dataset.tab)));
+ui["contact-form"].addEventListener("submit", (event) => void addContact(event));
+ui.messageForm.addEventListener("submit", (event) => void sendMessage(event));
+ui["older-messages"].addEventListener("click", () => void refreshMessages(true));
+window.addEventListener("online", () => {
+  updateNetwork();
+  callListSignature = undefined;
+  renderCalls();
+  refreshCallsSoon();
+  void refreshMessages();
 });
-setInterval(()=>{if(navigator.onLine&&!document.hidden)refreshMessages();},5000);
+window.addEventListener("offline", () => {
+  updateNetwork();
+  callListSignature = undefined;
+  renderCalls();
+  textStatus(ui.callStatus, "Network unavailable. Waiting to reconnect.");
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && profile) {
+    refreshCallsSoon();
+    void refreshMessages();
+    void refreshVerification();
+  }
+});
+window.addEventListener("pagehide", disconnectMedia);
+
+setInterval(() => {
+  if (document.hidden) return;
+  if (selectedTab === "Messages") void refreshMessages();
+  if (selectedTab === "Identity") void refreshVerification();
+}, 7000);
+
+updateNetwork();
+try {
+  const callback = accountCallback();
+  ({ auth, config } = await loadAuth());
+  setAuthControls();
+  auth.onAuthStateChange((event, next) => {
+    setTimeout(() => {
+      if (event === "PASSWORD_RECOVERY") {
+        session = next;
+        showRecovery();
+        clearAccountCallback();
+      } else if (event === "SIGNED_OUT") {
+        setSignedOut();
+      } else {
+        void recognizeSession(next);
+      }
+    }, 0);
+  });
+  if (callback.tokenHash && ["signup", "email", "recovery"].includes(callback.type)
+    && /^[A-Za-z0-9_-]{24,256}$/.test(callback.tokenHash)) {
+    const { data, error } = await auth.verifyOtp({ token_hash: callback.tokenHash, type: callback.type });
+    clearAccountCallback();
+    if (error) {
+      possibleRecovery = false;
+      textStatus(ui.accountStatus, "This email link is invalid or expired. Request a new link.", true);
+    } else if (callback.recovery && data.session) {
+      session = data.session;
+      showRecovery();
+    }
+  } else {
+    const { data } = await auth.getSession();
+    if (callback.error || (callback.recovery && !data.session)) {
+      possibleRecovery = false;
+      textStatus(ui.accountStatus, "This reset link is invalid or expired. Request a new link in this browser.", true);
+    } else if (!data.session && !callback.recovery) {
+      textStatus(ui.accountStatus, "");
+    }
+    if (callback.error || callback.code || callback.recovery) clearAccountCallback();
+  }
+} catch (error) {
+  textStatus(ui.accountStatus, error.message, true);
+}

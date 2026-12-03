@@ -11,6 +11,28 @@ await rm(output, { recursive: true, force: true })
 await mkdir(output, { recursive: true })
 await cp(new URL('./public/', import.meta.url), output, { recursive: true })
 await copyFile(sdkPath, new URL('livekit-client.umd.min.js', output))
+await copyFile(require.resolve('@supabase/supabase-js/dist/umd/supabase.js'), new URL('v3/supabase.js', output))
+
+const identitySdkNotices = {
+  '@supabase/supabase-js': ['LICENSE'],
+  '@supabase/auth-js': ['LICENSE'],
+  '@supabase/functions-js': ['LICENSE'],
+  '@supabase/postgrest-js': ['LICENSE'],
+  '@supabase/realtime-js': ['LICENSE'],
+  '@supabase/storage-js': ['LICENSE'],
+  '@supabase/phoenix': ['LICENSE.md'],
+  'iceberg-js': ['LICENSE'],
+  'tslib': ['LICENSE.txt', 'CopyrightNotice.txt'],
+}
+const identitySdkLicense = await Promise.all(
+  Object.entries(identitySdkNotices).map(async ([name, files]) => {
+    const notices = await Promise.all(
+      files.map(file => readFile(new URL(`${name}/${file}`, moduleRoot), 'utf8')),
+    )
+    return [name, ...notices].join('\n')
+  }),
+)
+await writeFile(new URL('v3/supabase-LICENSE.txt', output), identitySdkLicense.join('\n\n'))
 
 // The LiveKit UMD bundle incorporates these dependencies according to its source map.
 const bundledLicenses = {

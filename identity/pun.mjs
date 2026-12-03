@@ -1,19 +1,22 @@
 import { randomInt } from 'node:crypto';
+import { getCountries, getCountryCallingCode } from 'libphonenumber-js/min';
 
-// Candidates must be reserved using a database UNIQUE constraint.
-// Never expose a candidate as an assigned identity before reservation commits.
+const punPattern = /^[1-9][0-9]{9}$/;
+const callingCodes = new Set(getCountries().map(country => getCountryCallingCode(country)));
+
+// A candidate becomes an assigned identity only when its reservation commits.
 export function generatePunCandidate() {
-  return String(randomInt(100000, 1000000)) + String(randomInt(0, 10000)).padStart(4, '0');
+  return String(randomInt(1_000_000_000, 10_000_000_000));
 }
 
-export function normalizePun(value, allowedCountryCodes = []) {
-  if (typeof value !== 'string' || value.length > 40) return null;
-  const compact = value.trim().replace(/[ -]/g, '');
-  if (/^[1-9][0-9]{9}$/.test(compact)) return compact;
-  // Only interpret aliases in the dedicated PUN dialer, never in PSTN routing.
-  if (!/^\+[0-9]+$/.test(compact)) return null;
+// A PUN alias is a valid geographic calling code followed by exactly ten PUN digits.
+// This is an in-app identifier rule and does not validate or route a telephone number.
+export function normalizePun(value) {
+  if (typeof value !== 'string' || value.length > 40 || !/^[+0-9 -]+$/.test(value)) return null;
+  const compact = value.replace(/[ -]/g, '');
+  if (punPattern.test(compact)) return compact;
+  if (!/^\+[1-9][0-9]{10,12}$/.test(compact)) return null;
   const prefix = compact.slice(1, -10);
   const number = compact.slice(-10);
-  if (!/^[1-9][0-9]{0,2}$/.test(prefix) || !allowedCountryCodes.includes(prefix)) return null;
-  return /^[1-9][0-9]{9}$/.test(number) ? number : null;
+  return callingCodes.has(prefix) && punPattern.test(number) ? number : null;
 }

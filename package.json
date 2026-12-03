@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": "22.x"
   },
   "scripts": {
     "start": "node server.mjs",
@@ -12,6 +12,8 @@
     "build": "node build.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.120.0",
+    "libphonenumber-js": "1.13.18",
     "livekit-client": "2.25.0",
     "livekit-server-sdk": "2.20.1",
     "microsoft-cognitiveservices-speech-sdk": "1.53.0"

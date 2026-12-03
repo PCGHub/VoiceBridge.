@@ -1,15 +1,19 @@
-import messagesHandler from './api/messages.js';
-import { authorizeMultilingualSession } from './identity/multilingual-session.mjs'
-import directCalls from './api/direct-calls.js'
-import directMedia from './api/direct-media.js'
-import identityHandler from './api/identity.js'
-import identityConfig from './api/identity-config.js'
+import messagesHandler from './identity/http/messages.js'
+import verificationHandler from './identity/http/verification.js'
+import { AuthError, readBearer, verifiedUser } from './identity/auth.mjs'
+import { directMultilingualEnabled, runDirectCall, sweepDirectCalls } from './identity/direct-call-service.mjs'
+import { createMultilingualCallCheck, MultilingualAccessError } from './identity/multilingual-session.mjs'
+import directCalls from './identity/http/direct-calls.js'
+import directMedia from './identity/http/direct-media.js'
+import identityHandler from './identity/http/identity.js'
+import identityConfig from './identity/http/identity-config.js'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { azureVoices, createAzureSpeech, maxPcm } from './azure-speech.mjs'
 import { createSpeechBudget, reserveSpeech } from './speech-budget.mjs'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import http from 'node:http'
 import { createRequire } from 'node:module'
 import { isIP } from 'node:net'
@@ -18,7 +22,10 @@ import { capability, createRoomStore, hashSecret, heartbeatSeconds, makeMembersh
 
 const unzipAudio = promisify(gunzip)
 const require = createRequire(import.meta.url)
-const liveKitBrowserSdk = require.resolve('livekit-client')
+const browserScripts = new Map([
+  ['/livekit-client.umd.min.js', require.resolve('livekit-client')],
+  ['/v3/supabase.js', join(dirname(require.resolve('@supabase/supabase-js')), 'umd', 'supabase.js')],
+])
 const languages = [
   { code: 'en', label: 'English', speechLocale: 'en-US' },
   { code: 'es', label: 'Español', speechLocale: 'es-ES' },
@@ -28,6 +35,8 @@ const staticFiles = new Map([
   ['/v3', ['v3/index.html', 'text/html; charset=utf-8']],
   ['/v3/', ['v3/index.html', 'text/html; charset=utf-8']],
   ['/v3/app.js', ['v3/app.js', 'text/javascript; charset=utf-8']],
+  ['/v3/auth.js', ['v3/auth.js', 'text/javascript; charset=utf-8']],
+  ['/v3/speech-transport.js', ['v3/speech-transport.js', 'text/javascript; charset=utf-8']],
   ['/v3/styles.css', ['v3/styles.css', 'text/css; charset=utf-8']],
   ['/v3/index.html', ['v3/index.html', 'text/html; charset=utf-8']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -274,6 +283,15 @@ function createApi({
   roomStore,
   azureSpeech = createAzureSpeech(),
   speechBudget,
+  directSpeechEnabled = directMultilingualEnabled(),
+  verifyDirectSpeechUser = verifiedUser,
+  runDirectSpeechCall = (actor, id, signal) => runDirectCall(actor, 'media', { id }, {
+    fetcher: (url, options) => fetch(url, {
+      ...options,
+      signal: AbortSignal.any([options.signal, AbortSignal.timeout(2500), ...(signal ? [signal] : [])]),
+    }),
+  }),
+  directSpeechRecheckMs = 1000,
   speechWsUrl = process.env.SPEECH_WS_URL,
   speechTokenSecret = process.env.SPEECH_TOKEN_SECRET,
   strictAdmission = process.env.LIVEKIT_STRICT_ADMISSION === '1',
@@ -512,23 +530,31 @@ function createApi({
   })
 
   const azureHandler = (direct = false) => post(async (request, response) => {
+    if (direct && !directSpeechEnabled) throw new HttpError(503, 'Direct multilingual calling is unavailable.')
     if (!azureReady) throw new HttpError(503, 'Azure speech is not configured.')
     const input = await readJson(request, 220_000)
     const session = direct ? null : sessionInput(input)
-    const authorize = async () => {
+    let callCheck
+    let lastAuthorized = 0
+    let pendingCheck
+    const authorize = async (signal) => {
       if (!direct) return failFor((await run('token', { ...session, rate: rate(request, 'token') })).code)
-      const base = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY
-      const token = /^Bearer (\S+)$/.exec(request.headers.authorization || '')?.[1]
-      if (!base || !key || !token || !uuid.test(input.id || '')) throw new HttpError(403, 'Call authorization required.')
-      const u = await fetch(new URL('/auth/v1/user', base), { headers: { apikey: key, Authorization: 'Bearer '+token }, signal: AbortSignal.timeout(5000) })
-      if (!u.ok) throw new HttpError(403, 'Call authorization required.')
-      const user = await u.json()
-      const endpoint = new URL('/rest/v1/v3_calls', base)
-      endpoint.searchParams.set('id', 'eq.'+input.id)
-      const r = await fetch(endpoint, { headers: { apikey:key, Authorization:'Bearer '+key }, signal:AbortSignal.timeout(5000) })
-      if (!r.ok) throw new HttpError(503, 'Call authorization unavailable.')
-      const [call] = await r.json()
-      try { authorizeMultilingualSession(call,user) } catch { throw new HttpError(403, 'Call authorization required.') }
+      try {
+        if (!callCheck) {
+          const token = readBearer(request)
+          if (!token) throw new AuthError()
+          const user = await verifyDirectSpeechUser(token)
+          callCheck = createMultilingualCallCheck({ callId: input.id, user, loadCall: runDirectSpeechCall })
+        }
+        pendingCheck ??= callCheck(signal).then(() => { lastAuthorized = Date.now() })
+          .finally(() => { pendingCheck = null })
+        await pendingCheck
+      } catch (error) {
+        if (error instanceof AuthError || error instanceof MultilingualAccessError) {
+          throw new HttpError(error.status, error.message)
+        }
+        throw error
+      }
     }
     const { from, to, voice, audio, encoding = 'pcm' } = input
     if (!(from === 'auto' || languageCodes.has(from)) || !languageCodes.has(to)
@@ -558,6 +584,18 @@ function createApi({
     const controller = new AbortController()
     const abort = () => controller.abort()
     response.once('close', abort)
+    let watchTimer
+    let authorizationLost = false
+    const watchCall = async () => {
+      if (controller.signal.aborted) return
+      try {
+        await authorize(controller.signal)
+      } catch {
+        if (!controller.signal.aborted) authorizationLost = true
+        abort()
+      }
+      if (!controller.signal.aborted) watchTimer = setTimeout(watchCall, directSpeechRecheckMs)
+    }
     const send = (data) => {
       if (!response.destroyed && !controller.signal.aborted) response.write(JSON.stringify(data) + '\n')
     }
@@ -568,12 +606,16 @@ function createApi({
     }
     try {
       if (response.destroyed) return
+      if (direct) {
+        if (Date.now() - lastAuthorized >= directSpeechRecheckMs) await authorize(controller.signal)
+        watchTimer = setTimeout(watchCall, directSpeechRecheckMs)
+      }
       response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' })
       const result = await azureSpeech.recognize(pcm, from, to, (text) => {
         send({ type: 'partial', text, from: from === 'auto' ? undefined : from, to })
       }, controller.signal)
-      await authorize()
-      if (response.destroyed) return
+      await authorize(direct ? controller.signal : undefined)
+      if (response.destroyed || (direct && controller.signal.aborted)) return response.end()
       if (result?.error) send({ type: 'error', code: result.error })
       if (!result?.text || !result.source) return response.end()
       send({ type: 'recognized', text: result.text, from: result.source, to })
@@ -585,7 +627,7 @@ function createApi({
       send({ type: 'translated', text: result.text, from: result.source, to, translation })
       if (!response.destroyed && result.source !== to) {
         const audioResult = await azureSpeech.synthesize(translation, to, voice, sendAudio, controller.signal)
-        await authorize()
+        await authorize(direct ? controller.signal : undefined)
         if (audioResult.pcm) sendAudio(audioResult.pcm)
         if (audioResult.error) send({ type: 'error', code: audioResult.error })
       }
@@ -596,9 +638,12 @@ function createApi({
         if (error instanceof HttpError) throw error
         throw new HttpError(503, 'Azure speech is temporarily unavailable.')
       }
-      send({ type: 'error', code: 'unavailable' })
+      if (authorizationLost) response.write(JSON.stringify({ type: 'error', code: 'call-unavailable' }) + '\n')
+      else send({ type: 'error', code: 'unavailable' })
       response.end()
     } finally {
+      clearTimeout(watchTimer)
+      if (direct) abort()
       response.off('close', abort)
       try { await lease.release() } catch { /* the durable lease expires safely */ }
     }
@@ -627,7 +672,10 @@ function createApi({
         || !checkAuthorization(request.headers.authorization, cronSecret)) {
         throw new HttpError(403, 'Maintenance is not authorized.')
       }
-      await sweep()
+      await Promise.all([
+        sweep(),
+        process.env.ENABLE_V3_SWEEP === '1' ? sweepDirectCalls() : undefined,
+      ])
       sendJson(response, 200, { status: 'ok' })
     } catch (error) {
       respondToError(response, error)
@@ -692,6 +740,7 @@ export function createVoiceBridge(options) {
   const routes = new Map([
     ['/api/direct-calls', directCalls],
     ['/api/messages', messagesHandler],
+    ['/api/verification', verificationHandler],
     ['/api/direct-media', directMedia],
     ['/api/identity', identityHandler],
     ['/api/identity-config', identityConfig],
@@ -717,10 +766,10 @@ export function createVoiceBridge(options) {
       if (!['GET', 'HEAD'].includes(request.method)) throw new HttpError(405, 'Use GET.')
       if (pathname === '/health') return sendJson(response, 200, { status: 'ok' })
       const file = staticFiles.get(pathname)
-      const isSdk = pathname === '/livekit-client.umd.min.js'
-      if (!file && !isSdk) throw new HttpError(404, 'Page not found.')
-      const source = isSdk ? liveKitBrowserSdk : new URL(file[0], assets)
-      const contentType = isSdk ? 'text/javascript; charset=utf-8' : file[1]
+      const script = browserScripts.get(pathname)
+      if (!file && !script) throw new HttpError(404, 'Page not found.')
+      const source = script ?? new URL(file[0], assets)
+      const contentType = script ? 'text/javascript; charset=utf-8' : file[1]
       const content = await readFile(source)
       response.writeHead(200, { 'Content-Type': contentType, 'Content-Length': content.length })
       response.end(request.method === 'HEAD' ? undefined : content)
