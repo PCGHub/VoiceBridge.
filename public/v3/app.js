@@ -230,6 +230,7 @@ async function recognizeSession(next) {
   const pending = { id };
   profileRequest = pending;
   try {
+    ui["retry-account"].hidden = true;
     textStatus(ui.accountStatus, "Restoring your PCGH number…");
     const { pun } = await request("/api/identity", { action: "assign" });
     if (profileRequest !== pending || session?.user?.id !== id || recoveryMode || possibleRecovery) return;
@@ -242,7 +243,7 @@ async function recognizeSession(next) {
     ui.dashboard.hidden = false;
     document.body.setAttribute("data-signed-in", "");
     ui["call-mode"].value = "normal";
-    ui["calling-setup"].showModal();
+    if (!ui["calling-setup"].open) ui["calling-setup"].showModal();
     ui["share-pun"].hidden = typeof navigator.share !== "function";
     ui["enable-notifications"].hidden = !window.Notification || Notification.permission !== "default";
     textStatus(ui.accountStatus, "");
@@ -252,9 +253,13 @@ async function recognizeSession(next) {
     refreshCallsSoon();
   } catch {
     if (profileRequest !== pending || session?.user?.id !== id) return;
-    await auth.signOut({ scope: "local" }).catch(() => {});
-    setSignedOut();
-    textStatus(ui.accountStatus, "Your PCGH number could not be loaded. Confirm your email or try again later.", true);
+    profile = null;
+    ui.dashboard.hidden = true;
+    ui["sign-in-panel"].hidden = false;
+    ui["calling-setup"].close();
+    document.body.removeAttribute("data-signed-in");
+    textStatus(ui.accountStatus, "Could not finish loading your account. Retry without creating a new account.", true);
+    ui["retry-account"].hidden = false;
   } finally {
     if (profileRequest === pending) profileRequest = null;
   }
@@ -281,10 +286,10 @@ async function signInOrRegister(register) {
       const { error } = await auth.signInWithPassword({ email, password });
       if (error) throw error;
     }
-  } catch {
+  } catch (error) {
     textStatus(ui.accountStatus, register
       ? "Registration is unavailable right now. Try again shortly."
-      : "Sign-in failed. Check your credentials and confirm your email.", true);
+      : error.code === "email_not_confirmed" ? "Confirm your email before signing in." : error.code === "invalid_credentials" ? "Incorrect email or password." : "Sign-in unavailable. Try again shortly.", true);
   } finally {
     ui.password.value = "";
     authBusy = false;
@@ -1195,6 +1200,23 @@ setInterval(() => {
   if (selectedTab === "Identity") void refreshVerification();
 }, 7000);
 
+ui["retry-account"].addEventListener("click", async () => {
+  const { data } = await auth.getSession();
+  if (data.session) await recognizeSession(data.session);
+  else textStatus(ui.accountStatus, "Please sign in again.", true);
+});
+let resendUntil = 0;
+ui["resend-confirmation"].addEventListener("click", async () => {
+  if (!auth || Date.now() < resendUntil || !ui.email.reportValidity() || !ui.email.value.trim()) return;
+  resendUntil = Date.now() + 60000;
+  ui["resend-confirmation"].disabled = true;
+  try {
+    const { error } = await auth.resend({ type: "signup", email: ui.email.value.trim(), options: { emailRedirectTo: accountRedirect() } });
+    if (error) throw error;
+    textStatus(ui.accountStatus, "If confirmation is needed, a new email will arrive.");
+  } catch { textStatus(ui.accountStatus, "Unable to resend right now. Try again later.", true); }
+  finally { setTimeout(() => { ui["resend-confirmation"].disabled = false; }, Math.max(0, resendUntil - Date.now())); }
+});
 updateNetwork();
 try {
   const callback = accountCallback();
