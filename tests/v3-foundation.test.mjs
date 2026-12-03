@@ -15,12 +15,13 @@ test('translation entry links to existing V2.2 workspace', () => {
   assert.match(html, /href="\/" class="translation"/);
   assert.match(html, /Multilingual \/ Translation/);
 });
-test('preview does not claim live calling, registration, or SMS', () => {
+test('preview clearly identifies unsupported external services', () => {
   assert.match(html, /PREVIEW ONLY/);
-  assert.match(html, /This preview cannot place calls/);
-  assert.match(html, /calling, messaging, SMS/i);
+  assert.match(html, /external SMS and third-party verification are not active/);
 });
-test('internal PUN validation excludes external country codes', () => {
-  assert.match(app, /const n=input\.value\.replace/);
-  assert.match(app, /country codes and dialing symbols are not yet supported/);
+test('dialer delegates PUN validation to authenticated API', () => {
+  assert.match(app, /callAction\(\{action:"dial",pun:input\.value\}\)/);
+  const api=readFileSync(new URL('../api/direct-calls.js',import.meta.url),'utf8');
+  assert.match(api,/normalizePun\(input\.pun,/);
+  assert.match(api,/if\(!pun\)return send\(400/);
 });
