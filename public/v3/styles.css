@@ -151,3 +151,14 @@ button.danger:hover:not(:disabled) { background: #56332a; }
   .brand small { display: none; }
   .field-pair { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Compact phone-first dashboard */
+.shell { margin-top: 14px; }
+#translation-shortcut { margin: 0 0 10px; }
+.workspace { grid-template-columns: minmax(0,1fr); }
+#dial-shortcut { flex: 0 0 42px; display: grid; place-items: center; padding: 4px; }
+#calling-setup { width: min(420px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: 18px; padding: 22px; background: var(--panel); color: inherit; }
+#calling-setup::backdrop { background: #050d20cc; }
+#calling-setup p { margin: 12px 0; color: var(--muted); }
+#calling-setup .actions { display: grid; }
+@media(max-width:660px) { .shell { margin-top: 10px; } .topbar { flex-wrap: wrap; } .keys button { min-height: 44px; } .tabs button { font-size: 11px; } }
