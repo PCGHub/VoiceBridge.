@@ -1,3 +1,5 @@
+import identityHandler from './api/identity.js'
+import identityConfig from './api/identity-config.js'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { azureVoices, createAzureSpeech, maxPcm } from './azure-speech.mjs'
@@ -21,6 +23,8 @@ const languageCodes = new Set(languages.map(({ code }) => code))
 const staticFiles = new Map([
   ['/v3', ['v3/index.html', 'text/html; charset=utf-8']],
   ['/v3/', ['v3/index.html', 'text/html; charset=utf-8']],
+  ['/v3/app.js', ['v3/app.js', 'text/javascript; charset=utf-8']],
+  ['/v3/styles.css', ['v3/styles.css', 'text/css; charset=utf-8']],
   ['/v3/index.html', ['v3/index.html', 'text/html; charset=utf-8']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
@@ -665,6 +669,8 @@ export function createVoiceBridge(options) {
   const handlers = options ? createApi(options) : apiHandlers
   const assets = options?.assets ?? new URL('./public/', import.meta.url)
   const routes = new Map([
+    ['/api/identity', identityHandler],
+    ['/api/identity-config', identityConfig],
     ['/api/config', handlers.config],
     ['/api/rooms', handlers.rooms],
     ['/api/token', handlers.token],
