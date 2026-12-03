@@ -1,0 +1,4 @@
+# Phase 6 handover
+Messaging schema applied; catalog confirms RLS enabled, anonymous SELECT denied, authenticated INSERT denied. API and dashboard committed, not runtime tested. Inbox refresh is foreground polling, not push. History limited to latest 100 messages. Rate limit is best effort, not atomic. No delivery/read receipts or end-to-end encryption.
+Verification primitives only: six-digit random codes and context-bound HMAC. Do not expose verification endpoints until trusted issuer authorization, atomic attempt limits and single-use consumption, expiry, secure delivery, secret configuration and tests are implemented. External SMS is not supported.
+Acceptance: two verified accounts exchange messages; unrelated account cannot read either conversation; logout clears history; concurrent rate limit tested; verification code expires and cannot be replayed. No production deployment.
