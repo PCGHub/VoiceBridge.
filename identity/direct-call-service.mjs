@@ -46,6 +46,27 @@ export async function cleanDirectRooms(ids = [], { provider, run = runDirectCall
     const client = provider ?? directProvider().client
     const outcomes = await Promise.allSettled(ids.slice(0, 8).map(async id => {
       if (typeof id !== 'string' || !callIdPattern.test(id)) throw new Error('Invalid call ID')
+      // Hosted admission must revoke participant credentials before room deletion.
+      // Read both identities from the authoritative call record, not just connected peers.
+      if (process.env.LIVEKIT_STRICT_ADMISSION === '1') {
+        const base = supabaseOrigin(process.env.SUPABASE_URL)
+        const lookup = new URL('/rest/v1/v3_calls', base)
+        lookup.searchParams.set('id', 'eq.' + id)
+        lookup.searchParams.set('select', 'caller_id,recipient_id,state')
+        const response = await fetch(lookup, {
+          headers: supabaseServiceHeaders(process.env.SUPABASE_SERVICE_ROLE_KEY),
+          redirect: 'error', signal: AbortSignal.timeout(5000),
+        })
+        if (!response.ok) throw new Error('Cleanup identities unavailable')
+        const rows = await response.json()
+        if (rows.length !== 1 || rows[0].state !== 'ended') throw new Error('Call not ended')
+        const { caller_id, recipient_id } = rows[0]
+        if (!callIdPattern.test(caller_id) || !callIdPattern.test(recipient_id)) throw new Error('Invalid cleanup identities')
+        const cutoff = BigInt(Math.floor(Date.now() / 1000) + 1)
+        for (const identity of [caller_id, recipient_id]) {
+          await client.removeParticipant(directRoomName(id), identity, { revokeTokenTs: cutoff })
+        }
+      }
       try {
         await client.deleteRoom(directRoomName(id))
       } catch (error) {
