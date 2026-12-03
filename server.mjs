@@ -19,6 +19,9 @@ const languages = [
 ]
 const languageCodes = new Set(languages.map(({ code }) => code))
 const staticFiles = new Map([
+  ['/v3', ['v3/index.html', 'text/html; charset=utf-8']],
+  ['/v3/', ['v3/index.html', 'text/html; charset=utf-8']],
+  ['/v3/index.html', ['v3/index.html', 'text/html; charset=utf-8']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/call', ['index.html', 'text/html; charset=utf-8']],
