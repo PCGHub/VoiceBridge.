@@ -644,6 +644,7 @@ async function enableAudio({ quiet = false } = {}) {
     const resume = audioContext?.resume();
     const playback = activeMedia?.room.startAudio();
     await Promise.all([resume, playback]);
+    syncRingback();
     if (!quiet) textStatus(ui.callStatus, "Ringing and call audio enabled.");
     if (callRetries) {
       callRetries = null;
@@ -737,7 +738,7 @@ function syncRingback(){
     if(!profile || !navigator.onLine || callActionBusy || Date.parse(call.expires_at)<=Date.now() || !calls.some(c=>c.id===call.id && c.state==="ringing")){stopRingback();return;}
     if(audioContext?.state!=="running")return;
     const tone=audioContext.createOscillator(), gain=audioContext.createGain();
-    ringbackOscillator=tone; tone.frequency.value=440; gain.gain.value=0.06;
+    ringbackOscillator=tone; tone.frequency.value=440; gain.gain.value=0.12;
     tone.connect(gain).connect(audioContext.destination); tone.start(); tone.stop(audioContext.currentTime+0.25);
     tone.onended=()=>{tone.disconnect();gain.disconnect();};
   };
@@ -745,7 +746,6 @@ function syncRingback(){
 }
 function acknowledgeRing(call){
   if(!callingReady || !navigator.onLine || ringAcknowledged.has(call.id) || ringAckPending.has(call.id))return;
-  if(audioContext?.state!=="running")return;
   const owner=profile; ringAckPending.add(call.id);
   void request("/api/direct-calls",{action:"ring_ack",id:call.id}).then(()=>{
     if(profile===owner)ringAcknowledged.add(call.id);
@@ -1104,7 +1104,7 @@ function refreshCallsSoon(delay = 0) {
   clearTimeout(callPoll);
   callPoll = setTimeout(async () => {
     await refreshCalls();
-    const interval = !navigator.onLine ? 15_000 : document.hidden ? 10_000 : activeMedia ? 4500 : 3000;
+    const interval = !navigator.onLine ? 15_000 : calls.some(c=>c.state==="ringing") ? 1000 : document.hidden ? 10_000 : activeMedia ? 4500 : 3000;
     if (profile) refreshCallsSoon(interval);
   }, delay);
 }
