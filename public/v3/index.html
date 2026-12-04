@@ -64,7 +64,7 @@
       <span class="translation-mark" aria-hidden="true">A↔</span>
       <span class="translation-arrow" aria-hidden="true"></span>
     </a>
-      <section class="identity-strip" aria-labelledby="pun-heading">
+      <section id="recents-identity" class="identity-strip" aria-labelledby="pun-heading">
         <div>
           <h2 id="pun-heading">Your PCGH number</h2>
           <p class="identity" id="identity-pun">—</p>
@@ -77,7 +77,7 @@
       </section>
 
       <div class="workspace">
-        <section class="panel dial-panel" aria-labelledby="dial-heading">
+        <section id="dial-panel" class="panel dial-panel" aria-labelledby="dial-heading">
           <div class="panel-heading">
             <h2 id="dial-heading">Dialer</h2>
             <p>Enter a PCGH number or select a contact.</p>
@@ -165,7 +165,8 @@
       </section>
 
       <section id="contacts-panel" class="panel detail-panel" aria-labelledby="contacts-heading" hidden>
-        <div class="panel-heading"><h2 id="contacts-heading">Contacts</h2><p>Contacts are saved for this account on this browser.</p></div>
+        <div class="panel-heading"><h2 id="contacts-heading">Contacts</h2></div>
+        <label class="form">Search contacts<input id="contact-search" type="search" placeholder="Name or PCGH number"></label>
         <form id="contact-form" class="form inline-form">
           <label>Contact name<input id="contact-label" maxlength="60" autocomplete="off" required></label>
           <label>PCGH number<input id="contact-pun" type="tel" maxlength="40" required></label>
@@ -176,20 +177,22 @@
       </section>
 
       <section id="messagePanel" class="panel detail-panel" aria-labelledby="messages-heading" hidden>
-        <div class="panel-heading"><h2 id="messages-heading">Messages</h2><p>VoiceBridge stores message history for both participants. Connections are encrypted when using HTTPS.</p></div>
+        <div class="panel-heading"><h2 id="messages-heading">Messages</h2></div>
+        <div id="messageList" class="list"></div>
+        <button id="older-messages" type="button" hidden>Load older messages</button>
         <form id="messageForm" class="form">
           <label>Recipient PCGH number<input id="messagePun" type="tel" required maxlength="40"></label>
-          <label>Message<textarea id="messageBody" rows="3" required maxlength="2000"></textarea></label>
+          <label>Message<textarea id="messageBody" placeholder="Type a message…" rows="4" required maxlength="2000"></textarea></label>
           <div class="actions"><button type="submit" class="primary">Send message</button></div>
         </form>
         <p id="messageStatus" class="status" role="status"></p>
-        <div id="messageList" class="list"></div>
-        <button id="older-messages" type="button" hidden>Load older messages</button>
       </section>
 
       <section id="identity-panel" class="panel detail-panel" aria-labelledby="identity-heading" hidden>
         <div class="panel-heading"><h2 id="identity-heading">Identity</h2><p>Your PCGH number identifies your account inside VoiceBridge.</p></div>
+        <div class="profile-avatar" aria-hidden="true">PCGH</div>
         <dl class="profile"><div><dt>Email</dt><dd id="profile-email"></dd></div><div><dt>PCGH number</dt><dd id="profile-pun"></dd></div></dl>
+        <div class="form preferences"><label>Ringtone<select id="ringtone-choice"><option value="460">Classic</option><option value="660">Bright</option><option value="330">Soft</option></select></label><button id="ringtone-preview" type="button">Preview ringtone</button><label>Message text size<select id="message-size"><option value="16">Standard</option><option value="19">Large</option><option value="22">Extra large</option></select></label><p class="status" id="preferences-status" role="status">Preferences are saved on this device.</p></div>
         <div class="actions"><button id="logout" type="button">Sign out</button></div>
         <section class="verification" id="verification-panel" aria-labelledby="verification-heading" hidden>
           <h3 id="verification-heading">Verification codes</h3>
