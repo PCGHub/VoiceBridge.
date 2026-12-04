@@ -745,11 +745,11 @@ function syncRingback(){
   beep(); ringbackTimer=setInterval(beep,1250);
 }
 function acknowledgeRing(call){
-  if(!callingReady || !navigator.onLine || ringAcknowledged.has(call.id) || ringAckPending.has(call.id))return;
+  if(!profile || !navigator.onLine || ringAcknowledged.has(call.id) || ringAckPending.has(call.id))return;
   const owner=profile; ringAckPending.add(call.id);
   void request("/api/direct-calls",{action:"ring_ack",id:call.id}).then(()=>{
     if(profile===owner)ringAcknowledged.add(call.id);
-  }).catch(()=>{}).finally(()=>ringAckPending.delete(call.id));
+  }).catch(error=>{if(profile===owner)textStatus(ui.callStatus,"Ringing confirmation failed: "+error.message,true);}).finally(()=>ringAckPending.delete(call.id));
 }
 function ring(call) {
   if (ringSeen.has(call.id)) return;
