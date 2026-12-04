@@ -247,6 +247,7 @@ function saveContacts() {
 }
 
 function setSignedOut() {
+  stopRingback(); ringAcknowledged.clear(); ringAckPending.clear();
   diagnosticPanel.hidden=true; diagnosticText.textContent='';
   cloudReady=false; cloudContacts=new Map(); cloudPhoto='';
   session = null;
@@ -517,6 +518,7 @@ function setTranslationVisibility() {
 
 function renderCalls() {
   if (!profile) return;
+  syncRingback();
   const signature = JSON.stringify([calls, contactList, callActionBusy, showAllRecent, callingReady]);
   if (signature === callListSignature) return;
   callListSignature = signature;
@@ -543,9 +545,10 @@ function renderCalls() {
         ? "Incoming multilingual call. Accepting shares audio with the translation service."
         : "Incoming call";
       ring(call);
+      acknowledgeRing(call);
     } else if (call.state === "ringing") {
       labels.push(button("Cancel call", () => void callAction({ id: call.id, action: "cancel" })));
-      detail = "Calling…";
+      detail = call.ringing_ack_at ? "Ringing…" : "Calling…";
     } else {
       if (!microphoneAllowed(call.id)) {
         labels.push(button("Resume call", () => {
@@ -717,6 +720,37 @@ ui["ringtone-preview"].addEventListener("click", async () => {
   tone.connect(gain).connect(audioContext.destination);
   tone.start(); tone.stop(audioContext.currentTime + 0.55);
 });
+const ringAcknowledged = new Set();
+const ringAckPending = new Set();
+let ringbackTimer, ringbackId, ringbackOscillator;
+function stopRingback(){
+  clearInterval(ringbackTimer); ringbackTimer=undefined; ringbackId=undefined;
+  try { ringbackOscillator?.stop(); } catch {}
+  ringbackOscillator=undefined;
+}
+function syncRingback(){
+  const call=calls.find(c=>c.caller_id===profile?.userId && c.state==="ringing" && c.ringing_ack_at && Date.parse(c.expires_at)>Date.now());
+  if(!call || !navigator.onLine || callActionBusy || audioContext?.state!=="running"){stopRingback();return;}
+  if(ringbackId===call.id)return;
+  stopRingback(); ringbackId=call.id;
+  const beep=()=>{
+    if(!profile || !navigator.onLine || callActionBusy || Date.parse(call.expires_at)<=Date.now() || !calls.some(c=>c.id===call.id && c.state==="ringing")){stopRingback();return;}
+    if(audioContext?.state!=="running")return;
+    const tone=audioContext.createOscillator(), gain=audioContext.createGain();
+    ringbackOscillator=tone; tone.frequency.value=440; gain.gain.value=0.06;
+    tone.connect(gain).connect(audioContext.destination); tone.start(); tone.stop(audioContext.currentTime+0.25);
+    tone.onended=()=>{tone.disconnect();gain.disconnect();};
+  };
+  beep(); ringbackTimer=setInterval(beep,1000);
+}
+function acknowledgeRing(call){
+  if(!callingReady || !navigator.onLine || ringAcknowledged.has(call.id) || ringAckPending.has(call.id))return;
+  if(audioContext?.state!=="running")return;
+  const owner=profile; ringAckPending.add(call.id);
+  void request("/api/direct-calls",{action:"ring_ack",id:call.id}).then(()=>{
+    if(profile===owner)ringAcknowledged.add(call.id);
+  }).catch(()=>{}).finally(()=>ringAckPending.delete(call.id));
+}
 function ring(call) {
   if (ringSeen.has(call.id)) return;
   ringSeen.add(call.id);
@@ -1052,13 +1086,15 @@ async function refreshCalls() {
     if (profile !== owner) return;
     if (!Array.isArray(data.calls)) throw new Error("Call history is unavailable.");
     calls = data.calls;
+    for(const c of calls)if(c.state==='ringing' && c.recipient_id===profile.userId)acknowledgeRing(c);
+    for(const id of ringAcknowledged)if(!calls.some(c=>c.id===id && c.state==='ringing'))ringAcknowledged.delete(id);
     const ids = new Set(calls.filter((call) => activeStates.has(call.state)).map(({ id }) => id));
     for (const id of currentlyConsented) if (!ids.has(id)) clearMicrophoneConsent(id);
     for (const id of ringSeen) if (!ids.has(id)) ringSeen.delete(id);
     renderCalls();
     syncMedia();
   } catch (error) {
-    if (profile === owner) textStatus(ui.callStatus, error.message, true);
+    if (profile === owner) {stopRingback();textStatus(ui.callStatus, error.message, true);}
   } finally {
     if (callPollOwner === owner) callPollOwner = null;
   }
@@ -1515,7 +1551,7 @@ document.addEventListener("visibilitychange", () => {
     void refreshVerification();
   }
 });
-window.addEventListener("pagehide", disconnectMedia);
+window.addEventListener("pagehide", ()=>{stopRingback();disconnectMedia();});
 
 setInterval(() => {
   if (document.hidden) return;
