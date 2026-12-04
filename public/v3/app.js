@@ -270,6 +270,7 @@ async function recognizeSession(next) {
     contactList = loadContacts();
     renderContacts();
     refreshCallsSoon();
+    if (new URL(location.href).searchParams.get("view")==="messages") setTabs("Messages");
     void refreshMessages();
   } catch {
     if (profileRequest !== pending || session?.user?.id !== id) return;
@@ -1071,12 +1072,14 @@ function alertMessages(items) {
     }
   }
 }
+navigator.serviceWorker?.addEventListener("message",event=>{if(event.data?.type==="open-messages" && profile) setTabs("Messages");});
 ui["open-message-alert"].addEventListener("click",()=>setTabs("Messages"));
 ui["message-notification-permission"].addEventListener("click",async()=>{
   const status=ui["message-notification-status"];
   if (!window.Notification) {textStatus(status,"System notifications are unavailable in this browser.",true);return;}
   try {
     const permission=await Notification.requestPermission();
+    if (permission==="granted" && navigator.serviceWorker) await navigator.serviceWorker.register("/v3/sw.js",{scope:"/v3/"});
     textStatus(status,permission==="granted"?"Notifications enabled while VoiceBridge is running.":"Allow notifications in browser settings to receive system alerts.",permission!=="granted");
   } catch {textStatus(status,"Notifications could not be enabled.",true);}
 });
