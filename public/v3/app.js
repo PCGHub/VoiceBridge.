@@ -248,6 +248,7 @@ async function recognizeSession(next) {
     ui["enable-notifications"].hidden = !window.Notification || Notification.permission !== "default";
     textStatus(ui.accountStatus, "");
     textStatus(ui.callStatus, "Ready to make or receive a call.");
+    loadPreferences();
     contactList = loadContacts();
     renderContacts();
     refreshCallsSoon();
@@ -560,6 +561,35 @@ async function enableAudio({ quiet = false } = {}) {
   }
 }
 
+function loadPreferences() {
+  ui["ringtone-choice"].value = "460";
+  ui["message-size"].value = "16";
+  try {
+    const p = JSON.parse(localStorage.getItem("vb-preferences:" + profile.userId) || "{}");
+    if (["460","660","330"].includes(p.ringtone)) ui["ringtone-choice"].value = p.ringtone;
+    if (["16","19","22"].includes(p.size)) ui["message-size"].value = p.size;
+  } catch {}
+  ui.messageList.style.setProperty("--message-size", ui["message-size"].value + "px");
+}
+function savePreferences() {
+  if (!profile) return;
+  ui.messageList.style.setProperty("--message-size", ui["message-size"].value + "px");
+  try {
+    localStorage.setItem("vb-preferences:" + profile.userId, JSON.stringify({ringtone:ui["ringtone-choice"].value,size:ui["message-size"].value}));
+    textStatus(ui["preferences-status"], "Saved on this device.");
+  } catch { textStatus(ui["preferences-status"], "Browser storage unavailable.", true); }
+}
+ui["ringtone-choice"].addEventListener("change", savePreferences);
+ui["message-size"].addEventListener("change", savePreferences);
+ui["ringtone-preview"].addEventListener("click", async () => {
+  await enableAudio({quiet:true});
+  if (audioContext?.state !== "running") return;
+  const tone = audioContext.createOscillator(), gain = audioContext.createGain();
+  tone.frequency.value = Number(ui["ringtone-choice"].value) || 460;
+  gain.gain.value = 0.08;
+  tone.connect(gain).connect(audioContext.destination);
+  tone.start(); tone.stop(audioContext.currentTime + 0.55);
+});
 function ring(call) {
   if (ringSeen.has(call.id)) return;
   ringSeen.add(call.id);
@@ -567,7 +597,7 @@ function ring(call) {
     const tone = audioContext.createOscillator();
     const volume = audioContext.createGain();
     volume.gain.value = 0.08;
-    tone.frequency.value = 460;
+    tone.frequency.value = Number(ui["ringtone-choice"].value) || 460;
     tone.connect(volume).connect(audioContext.destination);
     tone.start();
     tone.stop(audioContext.currentTime + 0.55);
@@ -886,9 +916,11 @@ function renderContacts() {
     empty.textContent = "No contacts yet.";
     ui["contact-list"].append(empty);
   }
-  for (const { name, pun } of contactList) {
+  const search = ui["contact-search"].value.trim().toLowerCase();
+  for (const { name, pun } of contactList.filter(c => !search || c.name.toLowerCase().includes(search) || c.pun.includes(search))) {
     ui["contact-list"].append(listItem(name, pun, [
       button("Dial", () => selectDialNumber(pun)),
+      button("Message", () => { setTabs("Messages"); ui.messagePun.value = pun; ui.messageBody.focus(); }),
       button("Edit", () => {
         ui["contact-label"].value = name;
         ui["contact-pun"].value = pun;
@@ -956,8 +988,9 @@ function renderMessages() {
     const heading = document.createElement("h3");
     heading.textContent = peerName(pun || null);
     group.append(heading);
-    for (const note of notes) {
+    for (const note of [...notes].reverse()) {
       const item = listItem(note.direction === "incoming" ? "Received" : "Sent", timeDisplay(note.created_at));
+      item.dataset.direction = note.direction;
       const body = document.createElement("p");
       body.dataset.messageBody = "";
       body.textContent = note.body;
@@ -1064,7 +1097,7 @@ async function refreshVerification() {
 
 function setTabs(tab) {
   selectedTab = tab;
-  ui["translation-shortcut"].hidden = tab !== "Recents";
+  for (const id of ["translation-shortcut", "dial-panel", "recents-identity"]) ui[id].hidden = tab !== "Recents";
   for (const control of document.querySelectorAll("[data-tab]")) {
     const selected = control.dataset.tab === tab;
     control.setAttribute("aria-pressed", String(selected));
@@ -1169,6 +1202,7 @@ document.querySelectorAll("[data-tab]").forEach((control) => control.addEventLis
   setTabs(tab);
   if (window.matchMedia("(max-width: 660px)").matches) tabPanels[tab].scrollIntoView({ block: "start" });
 }));
+ui["contact-search"].addEventListener("input", renderContacts);
 ui["contact-form"].addEventListener("submit", (event) => void addContact(event));
 ui.messageForm.addEventListener("submit", (event) => void sendMessage(event));
 ui["older-messages"].addEventListener("click", () => void refreshMessages(true));
