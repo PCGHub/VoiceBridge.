@@ -742,7 +742,7 @@ function syncRingback(){
     tone.connect(gain).connect(audioContext.destination); tone.start(); tone.stop(audioContext.currentTime+0.25);
     tone.onended=()=>{tone.disconnect();gain.disconnect();};
   };
-  beep(); ringbackTimer=setInterval(beep,1000);
+  beep(); ringbackTimer=setInterval(beep,1250);
 }
 function acknowledgeRing(call){
   if(!callingReady || !navigator.onLine || ringAcknowledged.has(call.id) || ringAckPending.has(call.id))return;
