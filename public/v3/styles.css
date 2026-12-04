@@ -183,3 +183,9 @@ button.danger:hover:not(:disabled) { background: #56332a; }
 #ring-vibrate { width:auto; }
 #messagePanel .message-group { min-width:0; }
 #messagePanel .message-group .list-item { max-width:92%; min-width:0; }
+
+/* Familiar call controls; retain PCGH blue for other actions. */
+button#check, [data-incoming] button.primary { background: #15803d; border-color: #15803d; color: #fff; }
+button#check:hover:not(:disabled), [data-incoming] button.primary:hover:not(:disabled) { background: #166534; border-color: #166534; color: #fff; }
+[data-incoming] button:not(.primary), button#hang-up { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+[data-incoming] button:not(.primary):hover:not(:disabled), button#hang-up:hover:not(:disabled) { background: #991b1b; border-color: #991b1b; color: #fff; }
