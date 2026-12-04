@@ -77,7 +77,18 @@
         <p id="identity-status" class="status" role="status" hidden></p>
       </section>
 
-      <div class="workspace">
+      <section id="multilingual-workspace" class="panel" hidden>
+<h2>Multilingual calling</h2>
+<p>Translation sends microphone audio to Azure Speech. Normal calls remain separate.</p>
+<form id="multilingual-dialer">
+<label>Recipient PCGH number <input id="multilingual-pun" inputmode="numeric" required maxlength="24"></label>
+<button id="multilingual-call" type="submit">Start translated call</button>
+<button id="multilingual-back" type="button">Back to normal calls</button>
+</form>
+<p id="multilingual-status" role="status"></p>
+<a href="/">Open existing translation workspace</a>
+</section>
+<div class="workspace">
         <section id="dial-panel" class="panel dial-panel" aria-labelledby="dial-heading">
           <div class="panel-heading">
             <h2 id="dial-heading">Dialer</h2>
