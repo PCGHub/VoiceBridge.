@@ -16,6 +16,9 @@ self.addEventListener("push", event => {
     if (!["call", "message", "missed"].includes(data?.kind) || !uuid.test(data.id) || !uuid.test(data.owner)) return;
     const expires = Date.parse(data.expiresAt);
     if (!Number.isFinite(expires) || expires <= Date.now()) return;
+    const ownership = await caches.open("voicebridge-push-owner-v1");
+    const marker = await ownership.match(new URL("/v3/push-device-owner", self.location.origin));
+    if (!marker || await marker.text() !== data.owner) return;
     const tag = data.kind + ":" + data.id;
     if (pending.has(tag)) return;
     pending.add(tag);

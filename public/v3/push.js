@@ -1,6 +1,14 @@
 const scope = "/v3/";
 export const pushDefaults = { call: true, message: true, missed: true, preview: false, sound: true, vibrate: true };
 const ownerKey = "voicebridge-push-device-owner";
+const ownerMarker = "/v3/push-device-owner";
+
+async function setWorkerOwner(owner) {
+  const cache = await caches.open("voicebridge-push-owner-v1");
+  const marker = new URL(ownerMarker, location.origin);
+  if (owner) await cache.put(marker, new Response(owner));
+  else await cache.delete(marker);
+}
 
 export function pushSupported() {
   return Boolean(window.Notification && window.PushManager && navigator.serviceWorker);
@@ -32,6 +40,7 @@ export async function saveDevice(owner, publicKey, preferences, request) {
   const registration = await readyWorker();
   let subscription = await registration.pushManager.getSubscription();
   if (subscription && deviceOwner() !== owner) {
+    await setWorkerOwner(null);
     await subscription.unsubscribe();
     subscription = null;
   }
@@ -44,6 +53,7 @@ export async function saveDevice(owner, publicKey, preferences, request) {
   if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
   try {
     await request("/api/push", { action: "register", ...subscription.toJSON(), preferences });
+    await setWorkerOwner(owner);
     localStorage.setItem(ownerKey, owner);
   } catch (error) {
     if (deviceOwner() !== owner) await subscription.unsubscribe().catch(() => {});
@@ -57,6 +67,7 @@ export async function removeDevice(owner, request) {
   registration?.active?.postMessage({ type: "voicebridge-close", owner });
   if (deviceOwner() !== owner) return;
   const subscription = await registration?.pushManager.getSubscription();
+  await setWorkerOwner(null).catch(() => {});
   localStorage.removeItem(ownerKey);
   if (!subscription) return;
   try {

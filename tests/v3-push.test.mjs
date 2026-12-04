@@ -80,7 +80,9 @@ test('worker deduplicates notices, hides private text and opens a scoped call in
   }
   runInNewContext(await readFile(new URL('../public/v3/sw.js', import.meta.url), 'utf8'), {
     self: worker, URL, URLSearchParams, Response,
-    caches: { open: async () => ({ match: async id => entries.has(id), put: async id => entries.add(id), keys: async () => [] }) },
+    caches: { open: async name => name === 'voicebridge-push-owner-v1'
+      ? { match: async () => new Response(owner) }
+      : { match: async id => entries.has(id), put: async id => entries.add(id), keys: async () => [] } },
   })
   async function fire(type, data) {
     let task
@@ -98,5 +100,6 @@ test('worker deduplicates notices, hides private text and opens a scoped call in
   await fire('push', { data: { json: () => ({ ...incoming, kind: 'message', preview: null }) } })
   assert.equal(displayed[1].body, 'Open PCGH VoiceBridge.')
   await fire('push', { data: { json: () => ({ ...incoming, id: randomUUID(), expiresAt: new Date(1).toISOString() }) } })
+  await fire('push', { data: { json: () => ({ ...incoming, id: randomUUID(), owner: randomUUID() }) } })
   assert.equal(displayed.length, 2)
 })
