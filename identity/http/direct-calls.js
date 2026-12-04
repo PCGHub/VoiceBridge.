@@ -3,7 +3,7 @@ import { readRequest } from '../read-request.mjs'
 import { normalizePun } from '../pun.mjs'
 import { callIdPattern, cleanDirectRooms, directMediaEnabled, directMultilingualEnabled, runDirectCall } from '../direct-call-service.mjs'
 
-const actions = new Set(['accept', 'decline', 'cancel', 'end', 'heartbeat'])
+const actions = new Set(['accept', 'decline', 'cancel', 'end', 'heartbeat', 'ring_ack'])
 const errors = {
   forbidden: [403, 'Verified PUN required'],
   unavailable: [404, 'Call or recipient unavailable'],
