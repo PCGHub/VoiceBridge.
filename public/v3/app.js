@@ -1361,7 +1361,7 @@ window.addEventListener("pagehide", disconnectMedia);
 
 setInterval(() => {
   if (document.hidden) return;
-  if (selectedTab === "Messages") void refreshMessages();
+  if (profile && navigator.onLine) void refreshMessages();
   if (selectedTab === "Identity") void refreshVerification();
 }, 7000);
 
