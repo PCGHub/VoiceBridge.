@@ -13,7 +13,8 @@ const tabPanels = {
   Identity: ui["identity-panel"],
 };
 
-let auth;
+let auth, client;
+let cloudReady = false, cloudQueue = Promise.resolve(), cloudContacts = new Map(), cloudPhoto = '';
 let config;
 let session;
 let profile;
@@ -160,6 +161,71 @@ function contactStorageKey(userId = profile?.userId) {
   return `pcgh-voicebridge-v3-contacts:${userId ?? ""}`;
 }
 
+function checked(result) { if(result.error) throw result.error; return result.data; }
+function enqueueCloud(owner, task, status) {
+  cloudQueue=cloudQueue.catch(()=>{}).then(async()=>{
+    if(profile!==owner || !cloudReady) return;
+    try { await task(); if(profile===owner) textStatus(ui[status],"Synced to cloud."); }
+    catch { if(profile===owner) textStatus(ui[status],"Saved locally; cloud sync failed. Reconnect and retry.",true); }
+  });
+}
+function queueCloudContacts() {
+  if(!cloudReady || !profile) return;
+  const owner=profile, snapshot=contactList.map(c=>({...c}));
+  enqueueCloud(owner,async()=>{
+    const next=new Map(snapshot.map(c=>[c.pun,c.name]));
+    const changed=snapshot.filter(c=>cloudContacts.get(c.pun)!==c.name);
+    if(changed.length) checked(await client.from("v3_contacts").upsert(changed.map(c=>({user_id:owner.userId,contact_pun:c.pun,contact_name:c.name,updated_at:new Date().toISOString()})),{onConflict:"user_id,contact_pun"}));
+    if(profile!==owner) return;
+    const removed=[...cloudContacts.keys()].filter(p=>!next.has(p));
+    if(removed.length) checked(await client.from("v3_contacts").delete().eq("user_id",owner.userId).in("contact_pun",removed));
+    if(profile===owner) cloudContacts=next;
+  },"contacts-status");
+}
+function queueCloudProfile() {
+  if(!cloudReady || !profile) return;
+  const owner=profile, photo=localPhoto, path=owner.userId+"/avatar.jpg";
+  const row={user_id:owner.userId,display_name:ui["display-name"].value,ringtone:ui["ringtone-choice"].value,message_font:ui["message-font"].value,message_color:ui["message-color"].value,message_text_size:ui["message-size"].value,vibration_enabled:ui["ring-vibrate"].checked,avatar_path:photo?path:null,updated_at:new Date().toISOString()};
+  enqueueCloud(owner,async()=>{
+    if(photo!==cloudPhoto && photo) {
+      const bytes=Uint8Array.from(atob(photo.split(",")[1]),c=>c.charCodeAt(0));
+      checked(await client.storage.from("v3-profile-photos").upload(path,bytes,{contentType:"image/jpeg",upsert:true}));
+    }
+    if(profile!==owner) return;
+    checked(await client.from("v3_profiles").upsert(row,{onConflict:"user_id"}));
+    if(profile!==owner) return;
+    if(!photo && cloudPhoto) checked(await client.storage.from("v3-profile-photos").remove([path]));
+    if(profile===owner) cloudPhoto=photo;
+  },"preferences-status");
+}
+async function restoreCloud(owner) {
+  try {
+    const [contacts,settings]=await Promise.all([client.from("v3_contacts").select("contact_pun,contact_name").eq("user_id",owner.userId).limit(1000),client.from("v3_profiles").select("*").eq("user_id",owner.userId).maybeSingle()]);
+    const rows=checked(contacts), p=checked(settings);
+    if(profile!==owner) return;
+    cloudContacts=new Map(rows.map(c=>[c.contact_pun,c.contact_name]));
+    const marker="vb-cloud-initialized:"+owner.userId;
+    const first=!localStorage.getItem(marker);
+    if(first) contactList=[...new Map([...contactList.map(c=>[c.pun,c]),...rows.map(c=>[c.contact_pun,{pun:c.contact_pun,name:c.contact_name}])]).values()];
+    else contactList=rows.map(c=>({pun:c.contact_pun,name:c.contact_name}));
+    if(p) {
+      const values={"display-name":p.display_name,"ringtone-choice":p.ringtone,"message-font":p.message_font,"message-color":p.message_color,"message-size":p.message_text_size};
+      for(const [id,v] of Object.entries(values)) if(typeof v==="string" && (ui[id].tagName!=="SELECT" || [...ui[id].options].some(o=>o.value===v))) ui[id].value=v;
+      ui["ring-vibrate"].checked=p.vibration_enabled;
+      localPhoto="";
+      if(p.avatar_path===owner.userId+"/avatar.jpg") {
+        const blob=checked(await client.storage.from("v3-profile-photos").download(p.avatar_path));
+        const photo=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob);});
+        if(profile!==owner) return;
+        localPhoto=photo; cloudPhoto=photo;
+      }
+    }
+    if(profile!==owner) return;
+    cloudReady=true;
+    renderContacts(); saveContacts(); savePreferences();
+    localStorage.setItem(marker,"1");
+  } catch { if(profile===owner) {textStatus(ui["preferences-status"],"Cloud restore unavailable. Local data retained where possible.",true);textStatus(ui["contacts-status"],"Cloud restore unavailable.",true);} }
+}
 function loadContacts() {
   try {
     const entries = JSON.parse(localStorage.getItem(contactStorageKey()) ?? "[]");
@@ -173,6 +239,7 @@ function loadContacts() {
 function saveContacts() {
   try {
     localStorage.setItem(contactStorageKey(), JSON.stringify(contactList));
+    queueCloudContacts();
     return true;
   } catch {
     return false;
@@ -180,6 +247,7 @@ function saveContacts() {
 }
 
 function setSignedOut() {
+  cloudReady=false; cloudContacts=new Map(); cloudPhoto='';
   session = null;
   profile = null;
   localPhoto = "";
@@ -269,6 +337,7 @@ async function recognizeSession(next) {
     loadPreferences();
     contactList = loadContacts();
     renderContacts();
+    void restoreCloud(profile);
     refreshCallsSoon();
     if (new URL(location.href).searchParams.get("view")==="messages") setTabs("Messages");
     void refreshMessages();
@@ -618,6 +687,7 @@ function savePreferences() {
     const p = Object.fromEntries(preferenceIds.map(id=>[id,ui[id].value]));
     localStorage.setItem("vb-preferences:" + profile.userId, JSON.stringify({...p,photo:localPhoto,vibrate:ui["ring-vibrate"].checked}));
     textStatus(ui["preferences-status"], "Saved on this device.");
+    queueCloudProfile();
   } catch { textStatus(ui["preferences-status"], "Browser storage unavailable.", true); }
 }
 for (const id of [...preferenceIds,"ring-vibrate"]) ui[id].addEventListener("change",savePreferences);
@@ -1388,7 +1458,7 @@ ui["resend-confirmation"].addEventListener("click", async () => {
 updateNetwork();
 try {
   const callback = accountCallback();
-  ({ auth, config } = await loadAuth());
+  ({ auth, config, client } = await loadAuth());
   setAuthControls();
   auth.onAuthStateChange((event, next) => {
     setTimeout(async () => {
