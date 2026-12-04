@@ -173,12 +173,12 @@
           <button type="submit" class="primary">Save contact</button>
         </form>
         <p id="contacts-status" class="status" role="status"></p>
-        <div id="contact-list" class="list"></div>
+        <div id="contact-list" class="list"></div><section id="contact-history" hidden><h3 id="contact-history-title">Call history</h3><div id="contact-history-list" class="list"></div><button id="close-contact-history" type="button">Close history</button></section>
       </section>
 
       <section id="messagePanel" class="panel detail-panel" aria-labelledby="messages-heading" hidden>
         <div class="panel-heading"><h2 id="messages-heading">Messages</h2></div>
-        <div id="messageList" class="list"></div>
+        <label>Conversation<select id="conversation-filter"><option value="">All conversations</option></select></label><div id="messageList" class="list"></div>
         <button id="older-messages" type="button" hidden>Load older messages</button>
         <form id="messageForm" class="form">
           <label>Recipient PCGH number<input id="messagePun" type="tel" required maxlength="40"></label>
@@ -190,9 +190,9 @@
 
       <section id="identity-panel" class="panel detail-panel" aria-labelledby="identity-heading" hidden>
         <div class="panel-heading"><h2 id="identity-heading">Identity</h2><p>Your PCGH number identifies your account inside VoiceBridge.</p></div>
-        <div class="profile-avatar" aria-hidden="true">PCGH</div>
+        <div class="profile-avatar" id="profile-avatar">PCGH</div><div class="form"><label>Display name<input id="display-name" maxlength="60"></label><label>Personal photo<input id="profile-photo" type="file" accept="image/png,image/jpeg,image/webp"></label><button id="remove-photo" type="button">Remove photo</button></div>
         <dl class="profile"><div><dt>Email</dt><dd id="profile-email"></dd></div><div><dt>PCGH number</dt><dd id="profile-pun"></dd></div></dl>
-        <div class="form preferences"><label>Ringtone<select id="ringtone-choice"><option value="460">Classic</option><option value="660">Bright</option><option value="330">Soft</option></select></label><button id="ringtone-preview" type="button">Preview ringtone</button><label>Message text size<select id="message-size"><option value="16">Standard</option><option value="19">Large</option><option value="22">Extra large</option></select></label><p class="status" id="preferences-status" role="status">Preferences are saved on this device.</p></div>
+        <div class="form preferences"><label>Ringtone<select id="ringtone-choice"><option value="460">Classic</option><option value="660">Bright</option><option value="330">Soft</option><option value="520">Chime</option><option value="780">Digital</option></select></label><button id="ringtone-preview" type="button">Preview ringtone</button><label>Message text size<select id="message-size"><option value="16">Standard</option><option value="19">Large</option><option value="22">Extra large</option></select></label><label>Message font<select id="message-font"><option value="system-ui">Default</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select></label><label>Message color<select id="message-color"><option value="#185b9c">Blue</option><option value="#344b70">Slate</option><option value="#245c50">Teal</option></select></label><label><input type="checkbox" id="ring-vibrate"> Vibrate on incoming calls (supported devices)</label><p class="status" id="preferences-status" role="status">Preferences are saved on this device.</p></div>
         <div class="actions"><button id="logout" type="button">Sign out</button></div>
         <section class="verification" id="verification-panel" aria-labelledby="verification-heading" hidden>
           <h3 id="verification-heading">Verification codes</h3>
