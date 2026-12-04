@@ -203,6 +203,8 @@ function setSignedOut() {
     audioContext = null;
   }
   messageState = createMessageState();
+  ui["message-alert"].hidden = true;
+  updateMessageBadge();
   ui.dashboard.hidden = true;
   ui.dashboard.inert = false;
   document.body.removeAttribute("data-signed-in");
@@ -268,6 +270,7 @@ async function recognizeSession(next) {
     contactList = loadContacts();
     renderContacts();
     refreshCallsSoon();
+    void refreshMessages();
   } catch {
     if (profileRequest !== pending || session?.user?.id !== id) return;
     profile = null;
@@ -1034,8 +1037,52 @@ async function addContact(event) {
   }
 }
 
+function updateMessageBadge() {
+  const tab = document.querySelector('[data-tab="Messages"]');
+  const count = messageState.unseen.size;
+  tab.textContent = count ? "Messages (" + count + ")" : "Messages";
+}
+function clearMessageAlerts() {
+  messageState.unseen.clear();
+  ui["message-alert"].hidden = true;
+  updateMessageBadge();
+}
+function alertMessages(items) {
+  if (!profile) return;
+  if (selectedTab === "Messages" && !document.hidden) return;
+  for (const item of items) messageState.unseen.add(item.id);
+  updateMessageBadge();
+  ui["message-alert-text"].textContent = messageState.unseen.size + " new message(s)";
+  ui["message-alert"].hidden = false;
+  if (audioContext?.state === "running") {
+    try {
+      const tone=audioContext.createOscillator(), gain=audioContext.createGain();
+      tone.frequency.value=740; gain.gain.value=0.045;
+      tone.connect(gain).connect(audioContext.destination);
+      tone.start(); tone.stop(audioContext.currentTime+0.18);
+    } catch {}
+  }
+  if (document.hidden && window.Notification?.permission === "granted") {
+    try {
+      const n = new Notification("PCGH VoiceBridge", {body:"You have a new message.",tag:"voicebridge-message"});
+      n.onclick=()=>{window.focus();setTabs("Messages");n.close();};
+    } catch {
+      navigator.serviceWorker?.getRegistration("/v3/").then(reg=>reg?.showNotification("PCGH VoiceBridge",{body:"You have a new message.",tag:"voicebridge-message",icon:"/v3/icon.svg"})).catch(()=>{});
+    }
+  }
+}
+ui["open-message-alert"].addEventListener("click",()=>setTabs("Messages"));
+ui["message-notification-permission"].addEventListener("click",async()=>{
+  const status=ui["message-notification-status"];
+  if (!window.Notification) {textStatus(status,"System notifications are unavailable in this browser.",true);return;}
+  try {
+    const permission=await Notification.requestPermission();
+    textStatus(status,permission==="granted"?"Notifications enabled while VoiceBridge is running.":"Allow notifications in browser settings to receive system alerts.",permission!=="granted");
+  } catch {textStatus(status,"Notifications could not be enabled.",true);}
+});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){if(selectedTab==="Messages")clearMessageAlerts();void refreshMessages();}});
 function createMessageState() {
-  return { items: new Map(), nextCursor: null, loaded: false, busy: false, pending: new Map() };
+  return { items: new Map(), nextCursor: null, loaded: false, busy: false, pending: new Map(), unseen: new Set() };
 }
 
 ui["conversation-filter"].addEventListener("change",()=>{if(ui["conversation-filter"].value) ui.messagePun.value=ui["conversation-filter"].value;renderMessages();});
@@ -1091,9 +1138,13 @@ async function refreshMessages(older = false) {
     if (older) url.searchParams.set("before", current.nextCursor);
     const { messages, nextCursor } = await request(url);
     if (messageState !== current) return;
+    const fresh = [];
     for (const item of messages) {
-      if (typeof item.id === "string") current.items.set(item.id, item);
+      if (typeof item.id !== "string") continue;
+      if (!older && current.loaded && !current.items.has(item.id) && item.direction === "incoming") fresh.push(item);
+      current.items.set(item.id, item);
     }
+    if (fresh.length) alertMessages(fresh);
     if (older || !current.loaded || current.items.size <= messages.length) current.nextCursor = nextCursor;
     current.loaded = true;
     renderMessages();
@@ -1183,7 +1234,7 @@ function setTabs(tab) {
     control.setAttribute("aria-pressed", String(selected));
     tabPanels[control.dataset.tab].hidden = !selected;
   }
-  if (tab === "Messages") void refreshMessages();
+  if (tab === "Messages") { if (!document.hidden) clearMessageAlerts(); void refreshMessages(); }
   if (tab === "Identity") void refreshVerification();
   else ui["verification-list"].replaceChildren();
 }
