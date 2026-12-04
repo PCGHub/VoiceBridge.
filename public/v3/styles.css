@@ -189,3 +189,21 @@ button#check, [data-incoming] button.primary { background: #15803d; border-color
 button#check:hover:not(:disabled), [data-incoming] button.primary:hover:not(:disabled) { background: #166534; border-color: #166534; color: #fff; }
 [data-incoming] button:not(.primary), button#hang-up { background: #b91c1c; border-color: #b91c1c; color: #fff; }
 [data-incoming] button:not(.primary):hover:not(:disabled), button#hang-up:hover:not(:disabled) { background: #991b1b; border-color: #991b1b; color: #fff; }
+
+/* Dedicated call screen, using the existing live controls. */
+#check { min-height: 56px; font-size: 1.15rem; }
+.call-screen-tools { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.call-screen-timer { font-variant-numeric:tabular-nums; font-size:1.2rem; }
+#call-panel.call-screen-expanded:not([hidden]) { position:fixed; inset:0; z-index:100; margin:0; border:0; border-radius:0; background:linear-gradient(160deg,#19365a,#101b30 65%,#0b1425); color:white; overflow:auto; padding: max(20px,env(safe-area-inset-top)) 24px max(28px,env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:20px; }
+.call-screen-expanded .panel-heading { text-align:center; }
+.call-screen-expanded #callList { flex:1; display:flex; flex-direction:column; justify-content:center; }
+.call-screen-expanded #callList .list-item { flex:1; flex-direction:column; justify-content:space-between; align-items:center; text-align:center; border:0; background:transparent; padding:24px 0; gap:36px; }
+.call-screen-expanded #callList h3 { font-size:clamp(1.6rem,5vw,2.5rem); overflow-wrap:anywhere; }
+.call-screen-expanded #callList .list-item > div:first-child::before { content:""; display:block; width:84px; height:84px; border-radius:50%; margin:0 auto 24px; background:#294d78 url('/v3/icon.svg') center/48px no-repeat; }
+.call-screen-expanded #callList p { font-size:1.1rem; }
+.call-screen-expanded #callList .actions, .call-screen-expanded #active-call .actions { justify-content:center; flex-wrap:wrap; gap:24px; }
+.call-screen-expanded #callList button, .call-screen-expanded #active-call button { min-width:100px; min-height:76px; border-radius:40px; padding:16px 24px; font-size:1.1rem; font-weight:700; }
+.call-screen-expanded [data-outgoing-ringing] button { background:#b91c1c; color:white; border-color:#b91c1c; }
+.call-screen-expanded #active-call { text-align:center; }
+.call-screen-expanded .call-screen-number { opacity:.8; }
+@media(min-width:800px) { #call-panel.call-screen-expanded:not([hidden]) { padding-inline:max(24px,calc((100vw - 600px)/2)); } }
