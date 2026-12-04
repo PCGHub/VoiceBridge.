@@ -79,6 +79,21 @@ test('direct PUN calls serialize admission, protect media, and terminate the act
   assert.equal((await media(caller)).status, 403, 'reject media before the recipient accepts');
   assert.equal((await action(caller, 'accept')).status, 409, 'caller cannot accept an incoming call');
   assert.equal((await action(other, 'accept')).status, 404, 'unrelated account cannot act on a call');
+  const listCall = async () => (await read(await app('/api/direct-calls', { token: caller.token }), 200))
+    .calls.find(record => record.id === call.id);
+  assert.equal((await action(other, 'ring_ack')).status, 404);
+  assert.equal((await action(caller, 'ring_ack')).status, 409);
+  const beforeAck = await listCall();
+  const acknowledged = await read(await action(bob, 'ring_ack'), 200, 'recipient ringing acknowledgment');
+  assert.equal(beforeAck.ringing_ack_at, null);
+  const stamp = acknowledged.call.ringing_ack_at;
+  assert.ok(Date.parse(stamp));
+  const stored = execFileSync('docker', ['exec', process.env.V3_TEST_POSTGRES, 'psql',
+    '-U', 'postgres', '-Atc', `select extract(epoch from ringing_ack_at) from public.v3_calls where id = '${call.id}'`],
+  { encoding: 'utf8' }).trim();
+  assert.equal(Math.floor(Number(stored) * 1000), Date.parse(stamp));
+  assert.equal((await read(await action(bob, 'ring_ack'), 200)).call.ringing_ack_at, stamp);
+  assert.equal((await listCall()).ringing_ack_at, stamp);
   assert.equal((await action(bob, 'accept')).status, 200);
   assert.equal((await media(other)).status, 403);
   const accepted = await read(await media(caller), 200);
@@ -93,8 +108,9 @@ test('direct PUN calls serialize admission, protect media, and terminate the act
     process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET);
   assert.equal((await livekit.listRooms([claims.video.room]))[0].maxParticipants, 2);
   assert.equal((await action(bob, 'end')).status, 200);
-  assert.deepEqual(await livekit.listRooms([claims.video.room]), []);
+  assert.equal((await livekit.listRooms([claims.video.room])).length, 0);
   assert.equal((await media(caller)).status, 403);
+  assert.equal((await action(bob, 'ring_ack')).status, 409);
   const otherCalls = await read(await app('/api/direct-calls', { token: other.token }), 200);
   assert.ok(otherCalls.calls.every(record => record.id !== call.id));
 });

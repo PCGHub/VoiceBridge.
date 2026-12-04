@@ -19,3 +19,9 @@ Run `PLAYWRIGHT_CORE_PATH=/absolute/path/to/playwright-core/index.mjs CHROMIUM_P
 | Eight-second audio RTP payload sample, participant two | 9,954 bytes sent, 6,662 received |
 
 These are single-run samples with a virtual microphone. The reconnection check accepts cumulative RTP counters and cannot establish the duration of an audio interruption. Payload counters exclude transport overhead. Mouth-to-ear delay, intelligibility, long-run bandwidth, and real Azure latency remain unmeasured.
+
+## Ringback regression
+
+On the reported baseline, the disposable PostgreSQL/PostgREST database built from `supabase/migrations` returned HTTP 400 for `ring_ack` where an unrelated authenticated caller should receive 404. The earlier `voicebridge_v3_call` RPC omitted the opcode and caller timeline acknowledgment timestamp. Vercel's existing rewrite already forwards the action to the authenticated V3 handler. Apply `202612040001_v3_recipient_ring_ack.sql` to the existing preview database using the normal Supabase migration process.
+
+After applying the migration locally, the authenticated recipient received a timestamp, a direct PostgreSQL query found the same timestamp, and the caller's next GET returned it. Repeated acknowledgment preserved the timestamp. An unrelated account received HTTP 404, and the caller and ended-call recipient received HTTP 409. Two independent Chromium contexts verified Calling before acknowledgment and Ringing after acknowledgment. A Web Audio analyser detected the 440 Hz signal and verified the 250 ms duration and one-second gap. Repeats, answer, decline, cancel, and forced database expiry passed. The same session exchanged real local LiveKit audio RTP in both directions. The mobile check used a Chromium viewport and a virtual microphone. Physical speaker output and hosted database behavior remain pending.

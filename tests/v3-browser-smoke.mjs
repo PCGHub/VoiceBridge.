@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { appUrl, newAccount } from './v3-local-client.mjs'
 
@@ -11,10 +12,18 @@ const browser = await chromium.launch({
 try {
   const guestSignals = []
   const callers = await Promise.all(['browser-host','browser-guest'].map(newAccount))
+  let allowAcknowledgment
+  const acknowledgmentGate = new Promise(resolve => { allowAcknowledgment = resolve })
   const pages = await Promise.all(callers.map(async (account, index) => {
     const context = await browser.newContext({
       permissions: ['microphone'],
       ...(index && { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }),
+    })
+    if (index) await context.route('**/api/direct-calls', async route => {
+      if (route.request().method() === 'POST' && route.request().postDataJSON().action === 'ring_ack') {
+        await acknowledgmentGate
+      }
+      await route.continue()
     })
     if (index) await context.routeWebSocket(url => url.pathname.startsWith('/rtc'), socket => {
       socket.connectToServer()
@@ -23,6 +32,40 @@ try {
     const page = await context.newPage()
     await page.addInitScript(() => {
       const peers = []
+      const Audio = window.AudioContext
+      window.ringbackTones = []
+      window.AudioContext = class extends Audio {
+        createOscillator() {
+          const tone = super.createOscillator()
+          const analyser = this.createAnalyser()
+          const signal = new Float32Array(analyser.fftSize)
+          const start = tone.start.bind(tone)
+          const stop = tone.stop.bind(tone)
+          let sample
+          tone.start = (...args) => {
+            if (tone.frequency.value === 440) {
+              tone.connect(analyser)
+              sample = { start: this.currentTime, peak: 0 }
+              window.ringbackTones.push(sample)
+              const interval = setInterval(() => {
+                analyser.getFloatTimeDomainData(signal)
+                sample.peak = Math.max(sample.peak, ...signal.map(Math.abs))
+              }, 20)
+              tone.addEventListener('ended', () => {
+                clearInterval(interval)
+                sample.ended = true
+                analyser.disconnect()
+              })
+            }
+            start(...args)
+          }
+          tone.stop = (when = 0) => {
+            if (sample) sample.stop = when || this.currentTime
+            stop(when)
+          }
+          return tone
+        }
+      }
       window.RTCPeerConnection = class extends window.RTCPeerConnection {
         constructor(...args) { super(...args); peers.push(this) }
       }
@@ -52,10 +95,33 @@ try {
   const pun = await guest.locator('#identity-pun').textContent()
   await guest.reload()
   await guest.waitForFunction(value => document.getElementById('identity-pun').textContent === value, pun)
-  await host.locator('#pun').fill(pun)
-  await host.locator('#check').click()
+  await Promise.all(pages.map(page => page.locator('#enableAudio').click()))
+  const dial = async () => {
+    await host.locator('#pun').fill(pun)
+    await host.locator('#check').click()
+  }
+  const calling = host.getByText('Calling…', { exact: true })
+  const ringing = host.getByText('Ringing…', { exact: true })
+  await dial()
+  await calling.waitFor()
+  await guest.getByText('Incoming call', { exact: true }).waitFor()
+  assert.equal(await host.evaluate(() => window.ringbackTones.length), 0)
+  allowAcknowledgment()
+  await ringing.waitFor()
+  await host.waitForFunction(() => window.ringbackTones.filter(tone => tone.ended && tone.peak > 0.1).length >= 2)
+  const [first, second] = await host.evaluate(() => window.ringbackTones)
+  assert.ok(Math.abs(first.stop - first.start - 0.25) < 0.015)
+  assert.ok(Math.abs(second.start - first.stop - 1) < 0.15)
+  const stops = async () => {
+    await ringing.waitFor({ state: 'hidden' })
+    const count = await host.evaluate(() => window.ringbackTones.length)
+    await host.waitForFunction(() => window.ringbackTones.every(tone => tone.ended))
+    await new Promise(resolve => setTimeout(resolve, 1300))
+    assert.equal(await host.evaluate(() => window.ringbackTones.length), count)
+  }
   const begin = Date.now()
   await guest.getByRole('button', { name: 'Accept', exact: true }).click()
+  await stops()
   await Promise.all(pages.map(page => page.waitForFunction(() => window.hasBidirectionalAudio(), null, { timeout: 25_000 })))
   console.log('Both Chromium sessions exchanged real LiveKit RTP, accept-to-detection ms:', Date.now() - begin)
   const payload = page => page.evaluate(async () => (await window.audioRtp()).reduce((total, row) => {
@@ -87,6 +153,29 @@ try {
   await host.locator('#mute-call[aria-pressed="true"]').waitFor()
   await host.locator('#hang-up').click()
   await guest.locator('#active-call').waitFor({ state: 'hidden' })
+  await dial()
+  await ringing.waitFor()
+  await guest.getByRole('button', { name: 'Decline', exact: true }).click()
+  await stops()
+  await dial()
+  await ringing.waitFor()
+  await host.context().setOffline(true)
+  await host.waitForFunction(() => !navigator.onLine)
+  await host.waitForFunction(() => window.ringbackTones.every(tone => tone.ended))
+  const offlineCount = await host.evaluate(() => window.ringbackTones.length)
+  await new Promise(resolve => setTimeout(resolve, 1300))
+  assert.equal(await host.evaluate(() => window.ringbackTones.length), offlineCount)
+  await host.context().setOffline(false)
+  await host.waitForFunction(count => window.ringbackTones.length > count, offlineCount)
+  await host.getByRole('button', { name: 'Cancel call', exact: true }).click()
+  await stops()
+  await dial()
+  await ringing.waitFor()
+  execFileSync('docker', ['exec', process.env.V3_TEST_POSTGRES, 'psql', '-U', 'postgres',
+    '-v', 'ON_ERROR_STOP=1', '-c',
+    "UPDATE public.v3_calls SET expires_at = now() - interval '1 second' WHERE state = 'ringing'"])
+  await stops()
+  console.log('PASS acknowledged ringback waveform, cadence, repeated calls, answer, decline, offline recovery, cancel and expiry')
   await host.getByRole('button', { name: 'Messages', exact: true }).click()
   await host.locator('#messagePun').fill(pun)
   await host.locator('#messageBody').fill('Local two-browser smoke message')

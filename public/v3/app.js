@@ -28,6 +28,7 @@ let showAllRecent = false;
 let callingReady = false;
 let callPoll;
 let callPollOwner;
+let callSignalingAvailable = false;
 let callActionBusy = false;
 let activeMedia = null;
 let audioContext;
@@ -247,6 +248,7 @@ function saveContacts() {
 }
 
 function setSignedOut() {
+  callSignalingAvailable = false;
   stopRingback(); ringAcknowledged.clear(); ringAckPending.clear();
   diagnosticPanel.hidden=true; diagnosticText.textContent='';
   cloudReady=false; cloudContacts=new Map(); cloudPhoto='';
@@ -544,8 +546,6 @@ function renderCalls() {
       detail = call.mode === "multilingual"
         ? "Incoming multilingual call. Accepting shares audio with the translation service."
         : "Incoming call";
-      ring(call);
-      acknowledgeRing(call);
     } else if (call.state === "ringing") {
       labels.push(button("Cancel call", () => void callAction({ id: call.id, action: "cancel" })));
       detail = call.ringing_ack_at ? "Ringing…" : "Calling…";
@@ -565,6 +565,10 @@ function renderCalls() {
     const item = listItem(peerName(call.peerPun), detail, labels);
     item.toggleAttribute("data-incoming", incoming && call.state === "ringing");
     ui.callList.append(item);
+    if (incoming && call.state === "ringing" && Date.parse(call.expires_at) > Date.now()) {
+      ring(call);
+      acknowledgeRing(call);
+    }
   }
 
   const stateLabel = {
@@ -587,6 +591,8 @@ function renderCalls() {
   setTranslationVisibility();
 }
 
+let callActionRevision = 0;
+
 async function callAction(body) {
   if (!profile || callActionBusy) return;
   if (!callingReady && ["dial", "accept"].includes(body.action)) { ui["calling-setup"].showModal(); return; }
@@ -608,6 +614,7 @@ async function callAction(body) {
   }
   const owner = profile;
   if (["dial", "accept"].includes(body.action)) void enableAudio({ quiet: true });
+  callActionRevision += 1;
   callActionBusy = true;
   renderCalls();
   try {
@@ -622,6 +629,7 @@ async function callAction(body) {
       textStatus(ui.status, "");
     }
     if (call?.id) {
+      callSignalingAvailable = true;
       calls = [call, ...calls.filter(({ id }) => id !== call.id)];
       syncMedia();
     }
@@ -640,7 +648,10 @@ async function callAction(body) {
 async function enableAudio({ quiet = false } = {}) {
   const Context = window.AudioContext ?? window.webkitAudioContext;
   try {
-    if (Context && !audioContext) audioContext = new Context();
+    if (Context && !audioContext) {
+      audioContext = new Context();
+      audioContext.addEventListener("statechange", syncRingback);
+    }
     const resume = audioContext?.resume();
     const playback = activeMedia?.room.startAudio();
     await Promise.all([resume, playback]);
@@ -724,32 +735,69 @@ ui["ringtone-preview"].addEventListener("click", async () => {
 const ringAcknowledged = new Set();
 const ringAckPending = new Set();
 let ringbackTimer, ringbackId, ringbackOscillator;
-function stopRingback(){
-  clearInterval(ringbackTimer); ringbackTimer=undefined; ringbackId=undefined;
-  try { ringbackOscillator?.stop(); } catch {}
-  ringbackOscillator=undefined;
+function stopRingback() {
+  clearInterval(ringbackTimer);
+  ringbackTimer = ringbackId = undefined;
+  ringbackOscillator?.stop();
+  ringbackOscillator = undefined;
 }
-function syncRingback(){
-  const call=calls.find(c=>c.caller_id===profile?.userId && c.state==="ringing" && c.ringing_ack_at && Date.parse(c.expires_at)>Date.now());
-  if(!call || !navigator.onLine || callActionBusy || audioContext?.state!=="running"){stopRingback();return;}
-  if(ringbackId===call.id)return;
-  stopRingback(); ringbackId=call.id;
-  const beep=()=>{
-    if(!profile || !navigator.onLine || callActionBusy || Date.parse(call.expires_at)<=Date.now() || !calls.some(c=>c.id===call.id && c.state==="ringing")){stopRingback();return;}
-    if(audioContext?.state!=="running")return;
-    const tone=audioContext.createOscillator(), gain=audioContext.createGain();
-    ringbackOscillator=tone; tone.frequency.value=440; gain.gain.value=0.12;
-    tone.connect(gain).connect(audioContext.destination); tone.start(); tone.stop(audioContext.currentTime+0.25);
-    tone.onended=()=>{tone.disconnect();gain.disconnect();};
+
+function outgoingRingingCall() {
+  if (!profile || !navigator.onLine || !callSignalingAvailable || callActionBusy || audioContext?.state !== "running") return;
+  return calls.find(call => call.caller_id === profile.userId && call.state === "ringing"
+    && Date.parse(call.ringing_ack_at) && Date.parse(call.expires_at) > Date.now());
+}
+
+function syncRingback() {
+  const call = outgoingRingingCall();
+  if (call && ringbackId === call.id) return;
+  stopRingback();
+  if (!call) return;
+  ringbackId = call.id;
+
+  const beep = () => {
+    if (outgoingRingingCall()?.id !== call.id) {
+      stopRingback();
+      return;
+    }
+    const tone = audioContext.createOscillator();
+    const volume = audioContext.createGain();
+    ringbackOscillator = tone;
+    tone.frequency.value = 440;
+    volume.gain.value = 0.12;
+    tone.connect(volume).connect(audioContext.destination);
+    const start = audioContext.currentTime;
+    tone.start(start);
+    tone.stop(start + 0.25);
+    tone.onended = () => {
+      if (ringbackOscillator === tone) ringbackOscillator = undefined;
+      tone.disconnect();
+      volume.disconnect();
+    };
   };
-  beep(); ringbackTimer=setInterval(beep,1250);
+  beep();
+  ringbackTimer = setInterval(beep, 1250);
 }
-function acknowledgeRing(call){
-  if(!profile || !navigator.onLine || ringAcknowledged.has(call.id) || ringAckPending.has(call.id))return;
-  const owner=profile; ringAckPending.add(call.id);
-  void request("/api/direct-calls",{action:"ring_ack",id:call.id}).then(()=>{
-    if(profile===owner)ringAcknowledged.add(call.id);
-  }).catch(error=>{if(profile===owner)textStatus(ui.callStatus,"Ringing confirmation failed: "+error.message,true);}).finally(()=>ringAckPending.delete(call.id));
+
+async function acknowledgeRing(call) {
+  if (!profile || !navigator.onLine || call.recipient_id !== profile.userId
+    || call.ringing_ack_at || ringAcknowledged.has(call.id) || ringAckPending.has(call.id)) return;
+  const owner = profile;
+  ringAckPending.add(call.id);
+  try {
+    const result = await request("/api/direct-calls", { action: "ring_ack", id: call.id });
+    if (profile !== owner) return;
+    if (result.call?.id !== call.id || !Date.parse(result.call.ringing_ack_at)) {
+      throw new Error("The call service did not confirm ringing.");
+    }
+    ringAcknowledged.add(call.id);
+  } catch (error) {
+    if (profile === owner && ![404, 409].includes(error.status)) {
+      textStatus(ui.callStatus, "Ringing confirmation failed: " + error.message, true);
+    }
+  } finally {
+    if (profile === owner) ringAckPending.delete(call.id);
+  }
 }
 function ring(call) {
   if (ringSeen.has(call.id)) return;
@@ -1078,23 +1126,32 @@ async function joinMedia(call) {
 }
 
 async function refreshCalls() {
-  if (!profile || callPollOwner || !navigator.onLine) return;
+  if (!profile || callPollOwner || callActionBusy || !navigator.onLine) return;
   const owner = profile;
+  const revision = callActionRevision;
   callPollOwner = owner;
   try {
     const data = await request("/api/direct-calls");
-    if (profile !== owner) return;
+    if (profile !== owner || revision !== callActionRevision) return;
     if (!Array.isArray(data.calls)) throw new Error("Call history is unavailable.");
+    callSignalingAvailable = true;
     calls = data.calls;
-    for(const c of calls)if(c.state==='ringing' && c.recipient_id===profile.userId)acknowledgeRing(c);
     for(const id of ringAcknowledged)if(!calls.some(c=>c.id===id && c.state==='ringing'))ringAcknowledged.delete(id);
     const ids = new Set(calls.filter((call) => activeStates.has(call.state)).map(({ id }) => id));
     for (const id of currentlyConsented) if (!ids.has(id)) clearMicrophoneConsent(id);
     for (const id of ringSeen) if (!ids.has(id)) ringSeen.delete(id);
     renderCalls();
+    // Retry transient failures even when the presented call list has not changed.
+    for (const call of calls) {
+      if (call.state === "ringing" && Date.parse(call.expires_at) > Date.now()) void acknowledgeRing(call);
+    }
     syncMedia();
   } catch (error) {
-    if (profile === owner) {stopRingback();textStatus(ui.callStatus, error.message, true);}
+    if (profile === owner && revision === callActionRevision) {
+      callSignalingAvailable = false;
+      stopRingback();
+      textStatus(ui.callStatus, error.message, true);
+    }
   } finally {
     if (callPollOwner === owner) callPollOwner = null;
   }
@@ -1539,6 +1596,7 @@ window.addEventListener("online", () => {
   void refreshMessages();
 });
 window.addEventListener("offline", () => {
+  callSignalingAvailable = false;
   updateNetwork();
   callListSignature = undefined;
   renderCalls();

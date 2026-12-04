@@ -39,7 +39,9 @@ export HOST=127.0.0.1
 export LIVEKIT_URL="ws://127.0.0.1:$media_port"
 export LIVEKIT_API_KEY='local-voicebridge-test'
 export LIVEKIT_API_SECRET="$(openssl rand -hex 32)"
-export LIVEKIT_STRICT_ADMISSION=1
+# Local LiveKit disables room auto-creation in its config below. Hosted token
+# revocation is a separate capability and is not emulated by this fixture.
+unset LIVEKIT_STRICT_ADMISSION
 export V3_TEST_JWT_SECRET="$(openssl rand -hex 32)"
 export V3_TEST_POSTGRES="$db"
 export ROOM_DATABASE_PATH="$logs/room-database.sqlite"
