@@ -34,7 +34,7 @@ test('real database isolates devices and delivers one queued message per opted-i
   assert.equal((await register(bob, second)).status, 'ok')
   assert.equal((await register(bob, muted)).status, 'ok')
   assert.equal((await register(alice, first)).status, 'conflict')
-  assert.equal((await run('v3_push_device', { p_owner: alice.id, p_action: 'remove', p_data: first })).status, 'ok')
+  assert.equal((await app('/api/push', { token: alice.token, body: { action: 'remove', endpoint: first.endpoint } })).status, 200)
   const direct = await provider('/rest/v1/rpc/v3_push_claim', { token: alice.token, body: {} })
   assert.ok(direct.status >= 400)
   const key = randomUUID()
@@ -47,7 +47,7 @@ test('real database isolates devices and delivers one queued message per opted-i
   assert.ok(received.every(payload => payload.owner === bob.id && payload.id === saved.id))
   assert.equal(received.find(payload => payload.endpoint === first.endpoint).preview, null)
   assert.equal(received.find(payload => payload.endpoint === second.endpoint).preview, 'Private test message')
-  assert.equal((await run('v3_push_device', { p_owner: bob.id, p_action: 'remove', p_data: first })).status, 'ok')
+  assert.equal((await app('/api/push', { token: bob.token, body: { action: 'remove', endpoint: first.endpoint } })).status, 200)
   assert.equal((await register(alice, first)).status, 'ok', 'only owner removal releases subscription')
 })
 

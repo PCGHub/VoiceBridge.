@@ -30,6 +30,7 @@ try {
       guestSignals.push(socket)
     })
     const page = await context.newPage()
+    page.on("pageerror", error => console.error("Browser script error:", error.message))
     await page.addInitScript(() => {
       const peers = []
       const Audio = window.AudioContext
