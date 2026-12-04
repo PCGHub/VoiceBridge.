@@ -518,9 +518,54 @@ function setTranslationVisibility() {
     : "Calling or accepting shares microphone audio with the other participant.";
 }
 
+// Missed-call notices are local to this account and browser.
+function missedIncoming(call) {
+  return callDirection(call) === "Incoming" && !call.accepted_at &&
+    (call.state === "missed" || (["cancelled","canceled"].includes(call.state) && !!call.ringing_ack_at));
+}
+function updateMissedCalls() {
+  if (!profile) return;
+  const key = "vb-missed-seen:" + profile.userId;
+  let seen = [];
+  try { seen = JSON.parse(localStorage.getItem(key) || "[]"); } catch {}
+  if (!Array.isArray(seen)) seen = [];
+  const missed = calls.filter(missedIncoming);
+  const unread = missed.filter(c => !seen.includes(c.id));
+  const tab = document.querySelector('[data-tab="Recents"]');
+  if (!tab) return;
+  let badge = tab.querySelector("[data-missed-count]");
+  if (!badge) {
+    badge = document.createElement("span");
+    badge.dataset.missedCount = "";
+    badge.style.cssText = "background:#b91c1c;color:white;border-radius:12px;padding:2px 7px;margin-left:5px;font-size:12px";
+    tab.append(badge);
+  }
+  badge.hidden = !unread.length;
+  badge.textContent = String(unread.length);
+  badge.setAttribute("aria-label", unread.length + " unread missed calls");
+  let notice = document.getElementById("missed-call-notice");
+  if (!notice) {
+    notice = document.createElement("div");
+    notice.id = "missed-call-notice";
+    notice.setAttribute("role","status");
+    notice.style.cssText = "color:#fca5a5;padding:8px 0";
+    ui["recent-list"].before(notice);
+  }
+  notice.replaceChildren();
+  notice.hidden = !unread.length;
+  if (unread.length) {
+    notice.append(document.createTextNode(unread.length + " missed call(s) · " + peerName(unread[0].peerPun) + " "));
+    notice.append(button("Mark as seen", () => {
+      try { localStorage.setItem(key, JSON.stringify([...new Set([...seen,...missed.map(c=>c.id)])].slice(-500))); } catch {}
+      updateMissedCalls();
+    }));
+  }
+}
+
 function renderCalls() {
   if (!profile) return;
   syncRingback();
+  updateMissedCalls();
   const signature = JSON.stringify([calls, contactList, callActionBusy, showAllRecent, callingReady]);
   if (signature === callListSignature) return;
   callListSignature = signature;
@@ -580,12 +625,14 @@ function renderCalls() {
   for (const call of (showAllRecent ? archivedCalls : archivedCalls.slice(0, 5))) {
     const detail = [
       callDirection(call),
-      stateLabel[call.state] ?? call.state,
+      missedIncoming(call) ? "Missed call" : (stateLabel[call.state] ?? call.state),
       timeDisplay(call.created_at),
       callDuration(call),
     ].filter(Boolean).join(" · ");
     const actions = call.peerPun ? [button("Dial", () => selectDialNumber(call.peerPun))] : [];
-    ui["recent-list"].append(listItem(peerName(call.peerPun), detail, actions));
+    const item = listItem(peerName(call.peerPun), detail, actions);
+    if (missedIncoming(call)) { item.style.borderLeft = "3px solid #dc2626"; item.querySelector("p").style.color = "#fca5a5"; }
+    ui["recent-list"].append(item);
   }
   textStatus(ui["recent-status"], archivedCalls.length ? "" : "No completed calls yet.");
   setTranslationVisibility();
