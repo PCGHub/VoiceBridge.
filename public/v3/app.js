@@ -264,6 +264,7 @@ function setSignedOut() {
   showAllRecent = false;
   ui["calling-setup"].close();
   calls = [];
+  updateCallScreen();
   contactList = [];
   currentlyConsented.clear();
   ringSeen.clear();
@@ -562,10 +563,38 @@ function updateMissedCalls() {
   }
 }
 
+let screenCallId = null;
+let screenMinimized = false;
+const callScreen = ui["call-panel"];
+const screenTools = div("call-screen-tools");
+const minimizeCall = button("Minimize", () => {
+  screenMinimized = !screenMinimized;
+  callScreen.classList.toggle("call-screen-expanded", !screenMinimized);
+  minimizeCall.textContent = screenMinimized ? "Expand call" : "Minimize";
+});
+const screenTimer = document.createElement("p");
+screenTimer.className = "call-screen-timer";
+screenTools.append(minimizeCall, screenTimer);
+callScreen.prepend(screenTools);
+function updateCallScreen() {
+  const call = calls.find(c => activeStates.has(c.state));
+  if (screenCallId !== (call?.id ?? null)) {
+    screenCallId = call?.id ?? null;
+    screenMinimized = false;
+  }
+  callScreen.classList.toggle("call-screen-expanded", !!call && !screenMinimized);
+  minimizeCall.textContent = screenMinimized ? "Expand call" : "Minimize";
+  const accepted = call?.state === "accepted" && Date.parse(call.accepted_at);
+  const seconds = accepted ? Math.max(0,Math.floor((Date.now()-accepted)/1000)) : 0;
+  screenTimer.textContent = accepted ? Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0") : "";
+}
+setInterval(() => { if (profile && screenCallId) updateCallScreen(); },1000);
+
 function renderCalls() {
   if (!profile) return;
   syncRingback();
   updateMissedCalls();
+  updateCallScreen();
   const signature = JSON.stringify([calls, contactList, callActionBusy, showAllRecent, callingReady]);
   if (signature === callListSignature) return;
   callListSignature = signature;
@@ -608,6 +637,10 @@ function renderCalls() {
     }
     for (const control of labels) control.disabled = callActionBusy;
     const item = listItem(peerName(call.peerPun), detail, labels);
+    const number = document.createElement("p");
+    number.className = "call-screen-number"; number.textContent = call.peerPun || "";
+    item.firstElementChild.append(number);
+    item.toggleAttribute("data-outgoing-ringing", !incoming && call.state === "ringing");
     item.toggleAttribute("data-incoming", incoming && call.state === "ringing");
     ui.callList.append(item);
     if (incoming && call.state === "ringing" && Date.parse(call.expires_at) > Date.now()) {
