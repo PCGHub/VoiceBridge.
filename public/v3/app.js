@@ -238,7 +238,17 @@ async function recognizeSession(next) {
   try {
     ui["retry-account"].hidden = true;
     textStatus(ui.accountStatus, "Restoring your PCGH number…");
-    const { pun } = await request("/api/identity", { action: "assign" });
+    let assigned;
+    for (let attempt=0; attempt<3; attempt++) {
+      if (profileRequest !== pending || session?.user?.id !== id || recoveryMode || possibleRecovery) return;
+      try { assigned = await request("/api/identity", { action: "assign" }); break; }
+      catch(error) {
+        if (attempt===2 || (error.status && error.status<500 && error.status!==429)) throw error;
+        textStatus(ui.accountStatus, "Reconnecting to your account…");
+        await new Promise(resolve=>setTimeout(resolve, 700*(attempt+1)));
+      }
+    }
+    const { pun } = assigned;
     if (profileRequest !== pending || session?.user?.id !== id || recoveryMode || possibleRecovery) return;
     if (!/^[1-9][0-9]{9}$/.test(pun ?? "")) throw new Error("VoiceBridge did not return a valid PCGH number.");
     profile = { userId: id, pun };
@@ -1058,8 +1068,10 @@ function renderMessages() {
       item.firstElementChild.append(body);
       group.append(item);
     }
-    if (pun) group.append(button("Reply", () => {
+    if (pun) group.append(button("Open chat", () => {
+      filter.value = pun;
       ui.messagePun.value = pun;
+      renderMessages();
       ui.messageBody.focus();
     }));
     ui.messageList.append(group);
@@ -1069,7 +1081,7 @@ function renderMessages() {
 }
 
 async function refreshMessages(older = false) {
-  if (!profile || selectedTab !== "Messages" || messageState.busy || !navigator.onLine) return;
+  if (!profile || messageState.busy || !navigator.onLine) return;
   if (older && !messageState.nextCursor) return;
   const current = messageState;
   current.busy = true;
@@ -1131,7 +1143,7 @@ async function sendMessage(event) {
     textStatus(ui.messageStatus, "Message sent.");
     void refreshMessages();
   } catch (error) {
-    if (messageState === current) textStatus(ui.messageStatus, error.message, true);
+    if (messageState === current) textStatus(ui.messageStatus, ["TimeoutError","AbortError","TypeError"].includes(error.name) ? "Connection interrupted. Your draft is preserved; try again." : error.message, true);
   } finally {
     submit.disabled = false;
   }
