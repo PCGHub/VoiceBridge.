@@ -10,7 +10,7 @@ function browserStorage() {
   return {
     getItem(key) {
       try {
-        if (!isVerifier(key)) return sessionStorage.getItem(key) ?? memory.get(key) ?? null;
+        if (!isVerifier(key)) return localStorage.getItem(key) ?? sessionStorage.getItem(key) ?? memory.get(key) ?? null;
         const raw = localStorage.getItem(key);
         if (!raw) return memory.get(key) ?? null;
         const entry = JSON.parse(raw);
@@ -26,7 +26,8 @@ function browserStorage() {
         if (isVerifier(key)) {
           localStorage.setItem(key, JSON.stringify({ value, expiresAt: Date.now() + verifierLifetime }));
         } else {
-          sessionStorage.setItem(key, value);
+          localStorage.setItem(key, value);
+          sessionStorage.removeItem(key);
         }
         memory.delete(key);
       } catch {
@@ -36,7 +37,8 @@ function browserStorage() {
     removeItem(key) {
       memory.delete(key);
       try {
-        (isVerifier(key) ? localStorage : sessionStorage).removeItem(key);
+        localStorage.removeItem(key);
+        sessionStorage.removeItem(key);
       } catch {
         // Session remains in memory only when the browser blocks storage.
       }
