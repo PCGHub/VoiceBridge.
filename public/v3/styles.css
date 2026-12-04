@@ -174,3 +174,12 @@ button.danger:hover:not(:disabled) { background: #56332a; }
 .profile-avatar { display:grid; place-items:center; width:84px; height:84px; margin:16px auto; border-radius:50%; background:#173c70; color:white; font-weight:700; }
 .preferences { margin:18px 0; }
 #contact-search { width:100%; }
+
+.profile-avatar { overflow:hidden; }
+.profile-avatar img { width:100%; height:100%; object-fit:cover; }
+#messagePanel [data-message-body] { font-family:var(--message-font,system-ui); }
+#messagePanel .message-group .list-item[data-direction="outgoing"] { background:var(--message-color,#185b9c); }
+#contact-history { margin-top:16px; border-top:1px solid #344b70; padding-top:12px; }
+#ring-vibrate { width:auto; }
+#messagePanel .message-group { min-width:0; }
+#messagePanel .message-group .list-item { max-width:92%; min-width:0; }
