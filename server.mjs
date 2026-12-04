@@ -3,6 +3,8 @@ import verificationHandler from './identity/http/verification.js'
 import { AuthError, readBearer, verifiedUser } from './identity/auth.mjs'
 import { directMultilingualEnabled, runDirectCall, sweepDirectCalls } from './identity/direct-call-service.mjs'
 import { createMultilingualCallCheck, MultilingualAccessError } from './identity/multilingual-session.mjs'
+import push from './identity/http/push.js'
+import { maintainPush } from './identity/push.mjs'
 import directCalls from './identity/http/direct-calls.js'
 import directMedia from './identity/http/direct-media.js'
 import identityHandler from './identity/http/identity.js'
@@ -669,6 +671,7 @@ function createApi({
       }
       await Promise.all([
         sweep(),
+        maintainPush(),
         process.env.ENABLE_V3_SWEEP === '1' ? sweepDirectCalls() : undefined,
       ])
       sendJson(response, 200, { status: 'ok' })
@@ -741,6 +744,7 @@ export function createVoiceBridge(options) {
   const assets = options?.assets ?? new URL('./public/', import.meta.url)
   const routes = new Map([
     ['/api/direct-calls', directCalls],
+    ['/api/push', push],
     ['/api/messages', messagesHandler],
     ['/api/verification', verificationHandler],
     ['/api/direct-media', directMedia],

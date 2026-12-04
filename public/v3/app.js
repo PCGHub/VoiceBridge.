@@ -1,4 +1,5 @@
 import { accountCallback, accountRedirect, clearAccountCallback, loadAuth } from "./auth.js";
+import { closeStaleCalls, deviceOwner, pushDefaults, pushSupported, removeDevice, saveDevice } from "./push.js";
 
 const ui = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((element) => [element.id, element]),
@@ -336,7 +337,8 @@ async function recognizeSession(next) {
     ui["call-mode"].value = "normal";
     if (!ui["calling-setup"].open) ui["calling-setup"].showModal();
     ui["share-pun"].hidden = typeof navigator.share !== "function";
-    ui["enable-notifications"].hidden = !window.Notification || Notification.permission !== "default";
+    void loadPushSettings();
+    void openNotification();
     textStatus(ui.accountStatus, "");
     textStatus(ui.callStatus, "Ready to make or receive a call.");
     loadPreferences();
@@ -450,11 +452,15 @@ async function signOut() {
     const call = active ?? outgoing;
     await request("/api/direct-calls", { id: call.id, action: active ? "end" : "cancel" }).catch(() => {});
   }
+  let notificationError = false;
+  textStatus(ui["push-open-status"], "");
+  if (profile) await removeDevice(profile.userId, request).catch(() => { notificationError = true; });
   const result = await auth.signOut({ scope: "local" }).catch(() => ({ error: true }));
   if (session || !ui.dashboard.hidden || recoveryMode) setSignedOut();
   authBusy = false;
   setAuthControls();
-  textStatus(ui.accountStatus, result.error ? "Signed out here. Server revocation could not be confirmed." : "Signed out.");
+  textStatus(ui.accountStatus, result.error ? "Signed out here. Server revocation could not be confirmed."
+    : notificationError ? "Signed out. Check this site's notification permission if alerts continue." : "Signed out.");
   ui.email.focus();
 }
 
@@ -892,17 +898,7 @@ function ring(call) {
     tone.start();
     tone.stop(audioContext.currentTime + 0.55);
   }
-  if (document.hidden && window.Notification?.permission === "granted") {
-    try {
-      const notification = new Notification("Incoming VoiceBridge call", { body: "Open the call dashboard to answer.", tag: "voicebridge-call" });
-      notification.onclick = () => {
-        window.focus();
-        notification.close();
-      };
-    } catch {
-      // This platform may restrict notifications to installed apps.
-    }
-  }
+
 }
 
 // Local-only RTP diagnostics: no audio recording or telemetry upload.
@@ -1216,6 +1212,8 @@ async function refreshCalls() {
     if (!Array.isArray(data.calls)) throw new Error("Call history is unavailable.");
     callSignalingAvailable = true;
     calls = data.calls;
+    closeStaleCalls(owner.userId, calls.filter(call => call.recipient_id === owner.userId
+      && call.state === "ringing" && Date.parse(call.expires_at) > Date.now()).map(call => call.id));
     for(const id of ringAcknowledged)if(!calls.some(c=>c.id===id && c.state==='ringing'))ringAcknowledged.delete(id);
     const ids = new Set(calls.filter((call) => activeStates.has(call.state)).map(({ id }) => id));
     for (const id of currentlyConsented) if (!ids.has(id)) clearMicrophoneConsent(id);
@@ -1354,6 +1352,7 @@ function updateMessageBadge() {
 }
 function clearMessageAlerts() {
   messageState.unseen.clear();
+  if (profile) localStorage.setItem("voicebridge-message-seen:" + profile.userId, String(Date.now()));
   ui["message-alert"].hidden = true;
   updateMessageBadge();
 }
@@ -1372,27 +1371,166 @@ function alertMessages(items) {
       tone.start(); tone.stop(audioContext.currentTime+0.18);
     } catch {}
   }
-  if (document.hidden && window.Notification?.permission === "granted") {
-    try {
-      const n = new Notification("PCGH VoiceBridge", {body:"You have a new message.",tag:"voicebridge-message"});
-      n.onclick=()=>{window.focus();setTabs("Messages");n.close();};
-    } catch {
-      navigator.serviceWorker?.getRegistration("/v3/").then(reg=>reg?.showNotification("PCGH VoiceBridge",{body:"You have a new message.",tag:"voicebridge-message",icon:"/v3/icon.svg"})).catch(()=>{});
+}
+ui["open-message-alert"].addEventListener("click", () => setTabs("Messages"));
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){if(selectedTab==="Messages")clearMessageAlerts();void refreshMessages();}});
+const pushInputs = [...document.querySelectorAll("[data-push-pref]")];
+const pushPrefsKey = owner => "voicebridge-push-preferences:" + owner;
+let pushKey, pushBusy = false;
+const notificationParams = new URLSearchParams(location.hash.slice(1));
+let pendingNotification = notificationParams.has("kind") ? Object.fromEntries(notificationParams) : null;
+if (pendingNotification) history.replaceState(null, "", location.pathname + location.search);
+
+function pushPreferences(owner) {
+  try { return { ...pushDefaults, ...JSON.parse(localStorage.getItem(pushPrefsKey(owner)) || "{}") }; }
+  catch { return { ...pushDefaults }; }
+}
+
+function renderPushSettings(message = "", failed = false) {
+  const enabled = profile && deviceOwner() === profile.userId;
+  ui["push-enable"].disabled = !pushKey || pushBusy || Notification.permission === "denied";
+  ui["push-enable"].textContent = enabled ? "Save notification settings" : "Enable background notifications";
+  ui["push-disable"].disabled = !enabled || pushBusy;
+  ui["enable-notifications"].hidden = !pushKey || enabled || Notification.permission === "denied";
+  textStatus(ui["push-status"], message || (enabled ? "Background notifications are enabled on this device." : ""), failed);
+}
+
+function pushRequestFor(owner) {
+  return (path, body) => {
+    if (profile !== owner || authBusy) throw new Error("Sign in again to manage notifications.");
+    return request(path, body);
+  };
+}
+
+async function loadPushSettings() {
+  const owner = profile;
+  if (!owner) return;
+  const prefs = pushPreferences(owner.userId);
+  for (const input of pushInputs) input.checked = prefs[input.dataset.pushPref] === true;
+  pushKey = null;
+  renderPushSettings();
+  if (!pushSupported()) {
+    return renderPushSettings("Background notifications are unavailable here. On iPhone, open VoiceBridge from the Home Screen.");
+  }
+  if (Notification.permission === "denied") return renderPushSettings("Notifications are blocked in browser settings.");
+  try {
+    const { publicKey } = await request("/api/push");
+    if (profile !== owner) return;
+    pushKey = publicKey;
+    renderPushSettings(publicKey ? "" : "Background notifications are unavailable on this deployment.");
+    if (publicKey && deviceOwner() === owner.userId && Notification.permission === "granted") {
+      await saveDevice(owner.userId, publicKey, prefs, pushRequestFor(owner));
+    }
+  } catch (error) {
+    if (profile === owner && error.status !== 429) renderPushSettings("Notification registration could not be renewed.", true);
+  }
+}
+
+async function enablePush() {
+  const owner = profile;
+  if (!owner || !pushKey || pushBusy || !pushSupported() || Notification.permission === "denied") return;
+  pushBusy = true;
+  try {
+    const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    if (profile !== owner) return;
+    if (permission !== "granted") {
+      const message = "Notifications are off. You can change this in browser settings.";
+      textStatus(ui["setup-status"], message);
+      return renderPushSettings(message);
+    }
+    const prefs = Object.fromEntries(pushInputs.map(input => [input.dataset.pushPref, input.checked]));
+    await saveDevice(owner.userId, pushKey, prefs, pushRequestFor(owner));
+    localStorage.setItem(pushPrefsKey(owner.userId), JSON.stringify(prefs));
+    textStatus(ui["setup-status"], "Background notifications enabled.");
+    renderPushSettings();
+  } catch (error) {
+    if (profile === owner) {
+      textStatus(ui["setup-status"], error.message, true);
+      renderPushSettings(error.message, true);
+    }
+  } finally {
+    pushBusy = false;
+    if (profile === owner) {
+      ui["push-enable"].disabled = !pushKey || Notification.permission === "denied";
+      ui["push-disable"].disabled = deviceOwner() !== owner.userId;
     }
   }
 }
-navigator.serviceWorker?.addEventListener("message",event=>{if(event.data?.type==="open-messages" && profile) setTabs("Messages");});
-ui["open-message-alert"].addEventListener("click",()=>setTabs("Messages"));
-ui["message-notification-permission"].addEventListener("click",async()=>{
-  const status=ui["message-notification-status"];
-  if (!window.Notification) {textStatus(status,"System notifications are unavailable in this browser.",true);return;}
-  try {
-    const permission=await Notification.requestPermission();
-    if (permission==="granted" && navigator.serviceWorker) await navigator.serviceWorker.register("/v3/sw.js",{scope:"/v3/"});
-    textStatus(status,permission==="granted"?"Notifications enabled while VoiceBridge is running.":"Allow notifications in browser settings to receive system alerts.",permission!=="granted");
-  } catch {textStatus(status,"Notifications could not be enabled.",true);}
+
+ui["push-enable"].addEventListener("click", () => void enablePush());
+ui["enable-notifications"].addEventListener("click", () => void enablePush());
+ui["push-disable"].addEventListener("click", async () => {
+  const owner = profile;
+  if (!owner || pushBusy) return;
+  pushBusy = true;
+  let error;
+  try { await removeDevice(owner.userId, request); }
+  catch (failure) { error = failure; }
+  finally { pushBusy = false; }
+  if (profile === owner) renderPushSettings(error?.message || "Background notifications disabled on this device.", !!error);
 });
-document.addEventListener("visibilitychange",()=>{if(!document.hidden){if(selectedTab==="Messages")clearMessageAlerts();void refreshMessages();}});
+
+async function openNotification() {
+  const owner = profile;
+  if (!owner || !pendingNotification) return;
+  const intent = pendingNotification;
+  pendingNotification = null;
+  textStatus(ui["push-open-status"], "");
+  if (intent.owner !== owner.userId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(intent.id)) return;
+  if (intent.kind === "message" && /^[1-9]\d{9}$/.test(intent.pun)) {
+    setTabs("Messages");
+    ui.messagePun.value = intent.pun;
+    const filter = ui["conversation-filter"];
+    if (![...filter.options].some(option => option.value === intent.pun)) filter.add(new Option(peerName(intent.pun), intent.pun));
+    filter.value = intent.pun;
+    renderMessages();
+    void refreshMessages();
+    return;
+  }
+  if (intent.kind === "missed") {
+    setTabs("Recents");
+    refreshCallsSoon();
+    return;
+  }
+  if (intent.kind !== "call") return;
+  try {
+    const data = await request("/api/direct-calls");
+    if (profile !== owner) return;
+    const incoming = data.calls.find(call => call.id === intent.id && call.recipient_id === owner.userId
+      && call.state === "ringing" && Date.parse(call.expires_at) > Date.now());
+    if (!incoming) {
+      textStatus(ui["push-open-status"], "This incoming call is no longer available.");
+      refreshCallsSoon();
+      return;
+    }
+    if (intent.action === "decline") {
+      await callAction({ id: incoming.id, action: "decline" });
+      return;
+    }
+    await refreshCalls();
+    if (profile !== owner) return;
+    if (screenCallId === incoming.id) {
+      screenMinimized = false;
+      updateCallScreen();
+    }
+    if (intent.action === "accept") {
+      textStatus(ui.callStatus, "Select Accept to connect your microphone.");
+      ui.callList.querySelector("[data-incoming] button")?.focus();
+    }
+  } catch {
+    if (profile === owner) textStatus(ui["push-open-status"], "Could not check this incoming call. Reconnect and try again.", true);
+  }
+}
+
+navigator.serviceWorker?.addEventListener("message", event => {
+  if (event.data?.type === "voicebridge-notification") {
+    pendingNotification = event.data.entry;
+    void openNotification();
+  } else if (event.data?.type === "voicebridge-renew-notifications") {
+    void loadPushSettings();
+  }
+});
+
 function createMessageState() {
   return { items: new Map(), nextCursor: null, loaded: false, busy: false, pending: new Map(), unseen: new Set() };
 }
@@ -1409,7 +1547,8 @@ function renderMessages() {
   const filter = ui["conversation-filter"], chosen = filter.value;
   filter.replaceChildren(new Option("All conversations",""));
   for (const pun of byPeer.keys()) if(pun) filter.add(new Option(peerName(pun),pun));
-  filter.value = [...filter.options].some(o=>o.value===chosen) ? chosen : "";
+  if (chosen && !byPeer.has(chosen)) filter.add(new Option(peerName(chosen), chosen));
+  filter.value = chosen;
   ui.messageList.replaceChildren();
   for (const [pun, notes] of byPeer) {
     if (filter.value && filter.value !== pun) continue;
@@ -1451,9 +1590,11 @@ async function refreshMessages(older = false) {
     const { messages, nextCursor } = await request(url);
     if (messageState !== current) return;
     const fresh = [];
+    const seen = Number(localStorage.getItem("voicebridge-message-seen:" + profile.userId) ?? 0);
     for (const item of messages) {
       if (typeof item.id !== "string") continue;
-      if (!older && current.loaded && !current.items.has(item.id) && item.direction === "incoming") fresh.push(item);
+      if (!older && !current.items.has(item.id) && item.direction === "incoming"
+        && (current.loaded || Date.parse(item.created_at) > seen)) fresh.push(item);
       current.items.set(item.id, item);
     }
     if (fresh.length) alertMessages(fresh);
@@ -1647,18 +1788,6 @@ ui.enableAudio.addEventListener("click", async () => {
     textStatus(ui["setup-status"], "Allow microphone and sound in browser settings, then try again.", true);
   } finally { ui.enableAudio.disabled = false; }
 });
-ui["enable-notifications"].addEventListener("click", async () => {
-  try {
-    const permission = await Notification.requestPermission();
-    ui["enable-notifications"].hidden = permission !== "default";
-    textStatus(ui["setup-status"], permission === "granted"
-      ? "Incoming call notifications are enabled while this page is open."
-      : "Tab notifications were not enabled.");
-  } catch {
-    textStatus(ui["setup-status"], "This browser cannot show tab notifications.", true);
-  }
-});
-
 document.querySelectorAll("[data-tab]").forEach((control) => control.addEventListener("click", () => {
   const tab = control.dataset.tab;
   setTabs(tab);

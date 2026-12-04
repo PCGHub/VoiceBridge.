@@ -1,3 +1,4 @@
+import push from '../../identity/http/push.js'
 import directCalls from '../../identity/http/direct-calls.js'
 import directMedia from '../../identity/http/direct-media.js'
 import identityConfig from '../../identity/http/identity-config.js'
@@ -9,6 +10,7 @@ import { apiHandlers } from '../../server.mjs'
 const routes = new Map([
   ['direct-azure', apiHandlers.directAzure],
   ['direct-calls', directCalls],
+  ['push', push],
   ['direct-media', directMedia],
   ['identity-config', identityConfig],
   ['identity', identity],

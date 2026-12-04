@@ -19,3 +19,7 @@ GitHub workflow 47344107722 passed automated tests, build and production depende
 The baseline API accepted the recipient's `ring_ack` action, but a database created from the checked-in migration chain returned HTTP 400 because its RPC did not recognize the action. The revised RPC lived under `docs/` and was absent from migration history. The preview database must have `202612040001_v3_recipient_ring_ack.sql` applied before hosted acceptance. Review migration history and use the existing Supabase deployment process. Vercel's app build does not apply PostgreSQL migrations.
 
 Keep the ringback item open until two physical devices confirm the caller's Calling → Ringing transition, audible 250 ms beeps separated by one second of silence, and tone cutoff for answer, decline, cancel, disconnect and expiry. Include Android Chrome and iOS Safari where available. Keep multilingual calling and OAuth outside this test.
+
+## Web Push preview gate
+
+The branch contains an authenticated, private Web Push device registry and transactional outbox for call, missed-call and message alerts. Notification preferences and actions run through the existing service worker and dashboard. Keep the closed-app notifications item open until preview-scoped configuration, the scheduled retry and missed-call drain, hosted delivery and physical devices pass. Run the activation and acceptance steps in [V3 Web Push](docs/V3-WEB-PUSH.md).

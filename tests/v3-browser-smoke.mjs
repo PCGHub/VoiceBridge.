@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { appUrl, newAccount } from './v3-local-client.mjs'
+import { app, appUrl, newAccount, read } from './v3-local-client.mjs'
 
 const driver = process.env.PLAYWRIGHT_CORE_PATH
 const { chromium } = await import(driver ? pathToFileURL(driver).href : 'playwright-core')
@@ -122,6 +122,10 @@ try {
   const begin = Date.now()
   await guest.getByRole('button', { name: 'Accept', exact: true }).click()
   await stops()
+  await host.getByRole('button', { name: 'Minimize', exact: true }).click()
+  assert.equal(await host.locator('#call-panel').evaluate(panel => panel.classList.contains('call-screen-expanded')), false)
+  await host.getByRole('button', { name: 'Expand call', exact: true }).click()
+  assert.equal(await host.locator('#call-panel').evaluate(panel => panel.classList.contains('call-screen-expanded')), true)
   await Promise.all(pages.map(page => page.waitForFunction(() => window.hasBidirectionalAudio(), null, { timeout: 25_000 })))
   console.log('Both Chromium sessions exchanged real LiveKit RTP, accept-to-detection ms:', Date.now() - begin)
   const payload = page => page.evaluate(async () => (await window.audioRtp()).reduce((total, row) => {
@@ -171,16 +175,22 @@ try {
   await stops()
   await dial()
   await ringing.waitFor()
+  const { calls: records } = await read(await app('/api/direct-calls', { token: callers[1].token }), 200)
+  const incoming = records.find(call => call.state === 'ringing')
   execFileSync('docker', ['exec', process.env.V3_TEST_POSTGRES, 'psql', '-U', 'postgres',
     '-v', 'ON_ERROR_STOP=1', '-c',
     "UPDATE public.v3_calls SET expires_at = now() - interval '1 second' WHERE state = 'ringing'"])
   await stops()
+  await guest.evaluate(entry => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {
+    data: { type: 'voicebridge-notification', entry },
+  })), { kind: 'call', id: incoming.id, owner: incoming.recipient_id, action: 'accept' })
+  await guest.getByText('This incoming call is no longer available.', { exact: true }).waitFor()
   console.log('PASS acknowledged ringback waveform, cadence, repeated calls, answer, decline, offline recovery, cancel and expiry')
-  await host.getByRole('button', { name: 'Messages', exact: true }).click()
+  await host.locator('[data-tab="Messages"]').click()
   await host.locator('#messagePun').fill(pun)
   await host.locator('#messageBody').fill('Local two-browser smoke message')
   await host.locator('#messageForm button[type="submit"]').click()
-  await guest.getByRole('button', { name: 'Messages', exact: true }).click()
+  await guest.locator('[data-tab="Messages"]').click()
   await guest.getByText('Local two-browser smoke message', { exact: true }).waitFor()
   assert.equal(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   console.log('PASS sign-in, tab reload, PUN dialing, ringing, accept, audio RTP, mute, hang-up, messages and mobile viewport')

@@ -13,9 +13,11 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "2.120.0",
+    "@vercel/functions": "3.12.1",
     "libphonenumber-js": "1.13.18",
     "livekit-client": "2.25.0",
     "livekit-server-sdk": "2.20.1",
-    "microsoft-cognitiveservices-speech-sdk": "1.53.0"
+    "microsoft-cognitiveservices-speech-sdk": "1.53.0",
+    "web-push": "4.0.0"
   }
 }

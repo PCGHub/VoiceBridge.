@@ -68,6 +68,10 @@
       "destination": "/api/v3/identity"
     },
     {
+      "source": "/api/push",
+      "destination": "/api/v3/push"
+    },
+    {
       "source": "/api/messages",
       "destination": "/api/v3/messages"
     },

@@ -1,3 +1,4 @@
+import { queuePush } from '../push.mjs';
 import { AuthError, readBearer, verifiedUser } from '../auth.mjs';
 import { normalizePun } from '../pun.mjs';
 import { createPrivateRpc, preparePrivateResponse, uuidPattern } from '../private-rpc.mjs';
@@ -80,6 +81,7 @@ export function createMessagesHandler({
       }
       const result = await rpc('v3_message_send', { p_sender: user.id, p_pun: pun, p_body: body, p_key: key });
       if (result.status === 'created' || result.status === 'replayed') {
+        queuePush(result.message?.id);
         return send(result.status === 'created' ? 201 : 200, { message: result.message });
       }
       const [status, message] = messageErrors[result.status] ?? [503, 'Messaging service unavailable.'];
