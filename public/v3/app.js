@@ -247,6 +247,7 @@ function saveContacts() {
 }
 
 function setSignedOut() {
+  diagnosticPanel.hidden=true; diagnosticText.textContent='';
   cloudReady=false; cloudContacts=new Map(); cloudPhoto='';
   session = null;
   profile = null;
@@ -742,11 +743,71 @@ function ring(call) {
   }
 }
 
+// Local-only RTP diagnostics: no audio recording or telemetry upload.
+const diagnosticPanel=document.createElement("details");
+diagnosticPanel.hidden=true;
+const diagnosticTitle=document.createElement("summary");
+diagnosticTitle.textContent="Call network diagnostics";
+const diagnosticText=document.createElement("pre");
+diagnosticText.style.whiteSpace="pre-wrap";
+diagnosticPanel.append(diagnosticTitle,diagnosticText);
+ui["call-panel"].after(diagnosticPanel);
+function startDiagnostics(media) {
+  const started=performance.now(), totals=new Map();
+  let sent=0, received=0, busy=false;
+  diagnosticPanel.hidden=false;
+  diagnosticText.textContent="Collecting audio RTP statistics…";
+  async function sample(){
+    if(busy || activeMedia!==media)return;
+    busy=true;
+    try {
+      const reports=[];
+      const sender=media.publication?.track?.sender;
+      if(sender?.getStats) reports.push(await sender.getStats());
+      for(const participant of media.room.remoteParticipants.values()){
+        for(const publication of participant.audioTrackPublications.values()){
+          const receiver=publication.track?.receiver;
+          if(receiver?.getStats) reports.push(await receiver.getStats());
+        }
+      }
+      if(activeMedia!==media)return;
+      let loss=0, packets=0, jitter=0, rtt=0, count=0;
+      const seen=new Set();
+      for(const report of reports) for(const stat of report.values()){
+        if(seen.has(stat.id))continue;
+        seen.add(stat.id);
+        if(stat.type==="remote-inbound-rtp" && Number.isFinite(stat.roundTripTime))rtt=Math.max(rtt,stat.roundTripTime);
+        if(!["inbound-rtp","outbound-rtp"].includes(stat.type)||(stat.kind??stat.mediaType)!=="audio")continue;
+        const outbound=stat.type==="outbound-rtp", bytes=outbound?stat.bytesSent:stat.bytesReceived;
+        if(!Number.isFinite(bytes))continue;
+        count++;
+        const previous=totals.get(stat.id);
+        const delta=previous===undefined?bytes:Math.max(0,bytes-previous);
+        totals.set(stat.id,bytes);
+        if(outbound)sent+=delta;else{received+=delta;loss+=Math.max(0,stat.packetsLost||0);packets+=stat.packetsReceived||0;jitter=Math.max(jitter,stat.jitter||0);}
+      }
+      const minutes=(performance.now()-started)/60000, mb=(sent+received)/1e6, rate=mb/Math.max(minutes,0.01);
+      diagnosticText.textContent=count?[
+        "Elapsed: "+(minutes*60).toFixed(0)+" s",
+        "Audio RTP payload: "+mb.toFixed(3)+" MB (sent + received)",
+        "Average: "+rate.toFixed(3)+" MB/min",
+        "Projected 10 min: "+(rate*10).toFixed(2)+" MB; 60 min: "+(rate*60).toFixed(2)+" MB",
+        "Inbound packet loss: "+(packets+loss? (100*loss/(packets+loss)).toFixed(1)+"%":"unavailable"),
+        "Jitter: "+(jitter*1000).toFixed(0)+" ms; RTT: "+(rtt?(rtt*1000).toFixed(0)+" ms":"unavailable"),
+        "Reconnect events: "+(media.reconnectCount||0),
+        "Excludes protocol overhead, signaling and other app traffic. Not total mobile data."
+      ].join("\n"):"Audio statistics unavailable on this browser.";
+    }catch{if(activeMedia===media)diagnosticText.textContent="Audio statistics temporarily unavailable.";}
+    finally{busy=false;}
+  }
+  void sample();media.diagnosticTimer=setInterval(sample,3000);
+}
 function disconnectMedia() {
   const media = activeMedia;
   activeMedia = null;
   if (!media) return;
   clearInterval(media.heartbeat);
+  clearInterval(media.diagnosticTimer);
   clearTimeout(media.bitrateTimer);
   media.translation?.close();
   void media.room.disconnect().catch(() => {});
@@ -922,6 +983,7 @@ async function joinMedia(call) {
   });
   room.on(liveKit.RoomEvent.Reconnecting, () => {
     if (activeMedia === media) {
+      media.reconnectCount=(media.reconnectCount||0)+1;
       textStatus(ui.callStatus, "Network interrupted. Reconnecting…");
       textStatus(ui["connection-quality"], "Reconnecting");
     }
@@ -954,6 +1016,7 @@ async function joinMedia(call) {
     const publication = await room.localParticipant.setMicrophoneEnabled(true);
     if (activeMedia !== media) return;
     media.publication = publication;
+    startDiagnostics(media);
     await room.startAudio().catch(() => {});
     if (activeMedia !== media) return;
     media.heartbeat = setInterval(() => void heartbeat(media, call).catch(() => {}), 30_000);
