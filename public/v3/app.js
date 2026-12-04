@@ -1303,6 +1303,7 @@ async function refreshVerification() {
 }
 
 function setTabs(tab) {
+  ui["multilingual-workspace"].hidden = true;
   selectedTab = tab;
   for (const id of ["translation-shortcut", "dial-panel", "recents-identity"]) ui[id].hidden = tab !== "Recents";
   for (const control of document.querySelectorAll("[data-tab]")) {
@@ -1356,6 +1357,24 @@ ui.clear.addEventListener("click", () => {
   ui.pun.value = "";
   ui.pun.focus();
   textStatus(ui.status, "");
+});
+ui["translation-shortcut"].addEventListener("click", event => {
+  event.preventDefault();
+  setTabs("Recents");
+  ui["multilingual-workspace"].hidden=false;
+  for(const id of ["translation-shortcut","dial-panel","recents-identity","recent-panel"]) ui[id].hidden=true;
+  ui["multilingual-call"].disabled=config.directMultilingual!==true;
+  textStatus(ui["multilingual-status"],config.directMultilingual===true?"Choose a recipient to start a translated call.":"Direct translation is not enabled yet. The existing translation workspace remains available.");
+  ui["multilingual-pun"].focus();
+});
+ui["multilingual-back"].addEventListener("click",()=>setTabs("Recents"));
+ui["multilingual-dialer"].addEventListener("submit",event=>{
+  event.preventDefault();
+  if(!profile || !callingReady || config.directMultilingual!==true || callActionBusy || !navigator.onLine || calls.some(c=>activeStates.has(c.state))) {
+    textStatus(ui["multilingual-status"],"Translated calling is unavailable or another call is active.",true);return;
+  }
+  if(!window.confirm("Start a translated call? Your microphone audio will be processed by Azure Speech.")) return;
+  void callAction({action:"dial",pun:ui["multilingual-pun"].value,mode:"multilingual"});
 });
 ui.dialer.addEventListener("submit", (event) => {
   event.preventDefault();
