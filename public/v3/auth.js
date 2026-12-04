@@ -71,7 +71,7 @@ export async function loadAuth() {
       detectSessionInUrl: true,
     },
   });
-  return { auth: client.auth, config };
+  return { auth: client.auth, config, client };
 }
 
 export function accountRedirect(recovery = false) {
