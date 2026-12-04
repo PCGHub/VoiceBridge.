@@ -182,6 +182,12 @@ function saveContacts() {
 function setSignedOut() {
   session = null;
   profile = null;
+  localPhoto = "";
+  ui["profile-avatar"].replaceChildren();
+  ui["display-name"].value = "";
+  ui["contact-history"].hidden = true;
+  ui["contact-history-list"].replaceChildren();
+  ui["conversation-filter"].replaceChildren(new Option("All conversations",""));
   callingReady = false;
   showAllRecent = false;
   ui["calling-setup"].close();
@@ -561,26 +567,62 @@ async function enableAudio({ quiet = false } = {}) {
   }
 }
 
+const preferenceIds = ["ringtone-choice","message-size","message-font","message-color","display-name"];
+let localPhoto = "";
+function paintPhoto() {
+  const avatar = ui["profile-avatar"];
+  avatar.replaceChildren();
+  if (/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(localPhoto)) {
+    const img = document.createElement("img"); img.src = localPhoto; img.alt = "Your profile photo"; avatar.append(img);
+  } else avatar.textContent = ui["display-name"].value.trim().slice(0,2).toUpperCase() || "PCGH";
+}
+function applyPreferences() {
+  ui.messageList.style.setProperty("--message-size", ui["message-size"].value + "px");
+  ui.messageList.style.setProperty("--message-font", ui["message-font"].value);
+  ui.messageList.style.setProperty("--message-color", ui["message-color"].value);
+  paintPhoto();
+}
 function loadPreferences() {
-  ui["ringtone-choice"].value = "460";
-  ui["message-size"].value = "16";
+  for (const id of preferenceIds) ui[id].value = ui[id].tagName === "SELECT" ? ui[id].options[0].value : "";
+  ui["ring-vibrate"].checked = false;
+  localPhoto = "";
   try {
     const p = JSON.parse(localStorage.getItem("vb-preferences:" + profile.userId) || "{}");
-    if (["460","660","330"].includes(p.ringtone)) ui["ringtone-choice"].value = p.ringtone;
-    if (["16","19","22"].includes(p.size)) ui["message-size"].value = p.size;
+    for (const id of preferenceIds) {
+      const v = p[id] ?? (id === "ringtone-choice" ? p.ringtone : id === "message-size" ? p.size : undefined);
+      if (typeof v === "string" && (ui[id].tagName === "SELECT" ? [...ui[id].options].some(o=>o.value===v) : v.length<=60)) ui[id].value=v;
+    }
+    ui["ring-vibrate"].checked = p.vibrate === true;
+    if (typeof p.photo === "string" && p.photo.length < 350000) localPhoto = p.photo;
   } catch {}
-  ui.messageList.style.setProperty("--message-size", ui["message-size"].value + "px");
+  applyPreferences();
 }
 function savePreferences() {
   if (!profile) return;
-  ui.messageList.style.setProperty("--message-size", ui["message-size"].value + "px");
+  applyPreferences();
   try {
-    localStorage.setItem("vb-preferences:" + profile.userId, JSON.stringify({ringtone:ui["ringtone-choice"].value,size:ui["message-size"].value}));
+    const p = Object.fromEntries(preferenceIds.map(id=>[id,ui[id].value]));
+    localStorage.setItem("vb-preferences:" + profile.userId, JSON.stringify({...p,photo:localPhoto,vibrate:ui["ring-vibrate"].checked}));
     textStatus(ui["preferences-status"], "Saved on this device.");
   } catch { textStatus(ui["preferences-status"], "Browser storage unavailable.", true); }
 }
-ui["ringtone-choice"].addEventListener("change", savePreferences);
-ui["message-size"].addEventListener("change", savePreferences);
+for (const id of [...preferenceIds,"ring-vibrate"]) ui[id].addEventListener("change",savePreferences);
+ui["profile-photo"].addEventListener("change", async () => {
+  const owner = profile, file = ui["profile-photo"].files[0];
+  if (!owner || !file) return;
+  try {
+    if (!["image/jpeg","image/png","image/webp"].includes(file.type) || file.size > 8000000) throw Error("Choose a JPEG, PNG or WebP under 8 MB.");
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement("canvas"); canvas.width=256; canvas.height=256;
+    const side=Math.min(bitmap.width,bitmap.height);
+    canvas.getContext("2d").drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,256,256);
+    bitmap.close();
+    if (profile !== owner) return;
+    localPhoto=canvas.toDataURL("image/jpeg",0.8); savePreferences();
+  } catch(error) { if(profile===owner) textStatus(ui["preferences-status"],error.message,true); }
+  finally { ui["profile-photo"].value=""; }
+});
+ui["remove-photo"].addEventListener("click",()=>{localPhoto="";savePreferences();});
 ui["ringtone-preview"].addEventListener("click", async () => {
   await enableAudio({quiet:true});
   if (audioContext?.state !== "running") return;
@@ -593,6 +635,7 @@ ui["ringtone-preview"].addEventListener("click", async () => {
 function ring(call) {
   if (ringSeen.has(call.id)) return;
   ringSeen.add(call.id);
+  if (ui["ring-vibrate"].checked) navigator.vibrate?.([180,100,180]);
   if (audioContext?.state === "running") {
     const tone = audioContext.createOscillator();
     const volume = audioContext.createGain();
@@ -908,6 +951,17 @@ function selectDialNumber(pun) {
   ui.pun.scrollIntoView({ block: "center" });
 }
 
+function showContactHistory(pun) {
+  ui["contact-history-title"].textContent = peerName(pun) + " · Call history";
+  const list = ui["contact-history-list"]; list.replaceChildren();
+  for (const call of calls.filter(c=>c.peerPun===pun && !activeStates.has(c.state))) {
+    list.append(listItem(callDirection(call),[stateLabel[call.state]??call.state,timeDisplay(call.created_at),callDuration(call)].filter(Boolean).join(" · ")));
+  }
+  if (!list.children.length) list.textContent="No calls in loaded history.";
+  ui["contact-history"].hidden=false;
+  ui["contact-history"].scrollIntoView({block:"nearest"});
+}
+ui["close-contact-history"].addEventListener("click",()=>{ui["contact-history"].hidden=true;});
 function renderContacts() {
   ui["contact-list"].replaceChildren();
   if (!contactList.length) {
@@ -921,6 +975,7 @@ function renderContacts() {
     ui["contact-list"].append(listItem(name, pun, [
       button("Dial", () => selectDialNumber(pun)),
       button("Message", () => { setTabs("Messages"); ui.messagePun.value = pun; ui.messageBody.focus(); }),
+      button("History", () => showContactHistory(pun)),
       button("Edit", () => {
         ui["contact-label"].value = name;
         ui["contact-pun"].value = pun;
@@ -973,6 +1028,7 @@ function createMessageState() {
   return { items: new Map(), nextCursor: null, loaded: false, busy: false, pending: new Map() };
 }
 
+ui["conversation-filter"].addEventListener("change",()=>{if(ui["conversation-filter"].value) ui.messagePun.value=ui["conversation-filter"].value;renderMessages();});
 function renderMessages() {
   const byPeer = new Map();
   const sorted = [...messageState.items.values()].sort((first, second) => Date.parse(second.created_at) - Date.parse(first.created_at));
@@ -981,8 +1037,13 @@ function renderMessages() {
     if (!byPeer.has(peer)) byPeer.set(peer, []);
     byPeer.get(peer).push(item);
   }
+  const filter = ui["conversation-filter"], chosen = filter.value;
+  filter.replaceChildren(new Option("All conversations",""));
+  for (const pun of byPeer.keys()) if(pun) filter.add(new Option(peerName(pun),pun));
+  filter.value = [...filter.options].some(o=>o.value===chosen) ? chosen : "";
   ui.messageList.replaceChildren();
   for (const [pun, notes] of byPeer) {
+    if (filter.value && filter.value !== pun) continue;
     const group = document.createElement("section");
     group.className = "message-group";
     const heading = document.createElement("h3");
@@ -1025,7 +1086,7 @@ async function refreshMessages(older = false) {
     current.loaded = true;
     renderMessages();
   } catch (error) {
-    if (messageState === current) textStatus(ui.messageStatus, error.message, true);
+    if (messageState === current) textStatus(ui.messageStatus, ["TimeoutError","AbortError","TypeError"].includes(error.name) ? "Connection interrupted. Try again; your draft is preserved." : error.message, true);
   } finally {
     current.busy = false;
     ui["older-messages"].disabled = false;
@@ -1054,7 +1115,14 @@ async function sendMessage(event) {
   if (current.pending.size > 12) current.pending.delete(current.pending.keys().next().value);
   submit.disabled = true;
   try {
-    const { message } = await request("/api/messages", { pun, body, idempotencyKey });
+    let result;
+    try { result = await request("/api/messages", { pun, body, idempotencyKey }); }
+    catch (error) {
+      if (!["TimeoutError","AbortError","TypeError"].includes(error.name) || messageState !== current || !navigator.onLine) throw error;
+      textStatus(ui.messageStatus, "Connection interrupted. Retrying…");
+      result = await request("/api/messages", { pun, body, idempotencyKey });
+    }
+    const { message } = result;
     if (messageState !== current) return;
     current.pending.delete(key);
     if (message?.id) current.items.set(message.id, message);
