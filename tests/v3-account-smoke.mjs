@@ -5,11 +5,14 @@ import { appUrl, assignPun, newAccount, supabaseUrl } from './v3-local-client.mj
 
 const driver = process.env.PLAYWRIGHT_CORE_PATH
 const { chromium } = await import(driver ? pathToFileURL(driver).href : 'playwright-core')
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM_PATH,
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+})
 try {
   const [account, another] = await Promise.all(['browser-account', 'browser-contact'].map(newAccount))
   const [pun, anotherPun] = await Promise.all([assignPun(account), assignPun(another)])
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true })
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, permissions: ['microphone'] })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
 
@@ -18,6 +21,7 @@ try {
     await page.locator('#password').fill(password)
     await page.locator('#sign-in').click()
     await page.locator('#identity-pun').getByText(expectedPun, { exact: true }).waitFor()
+    await page.locator('#enableAudio').click()
   }
 
   await page.goto(new URL('/v3/', appUrl).href)
@@ -27,9 +31,10 @@ try {
     tabSession: Boolean(sessionStorage.getItem('pcgh-voicebridge-v3')),
     persistentSession: Boolean(localStorage.getItem('pcgh-voicebridge-v3')),
   }))
-  assert.deepEqual(storage, { tabSession: true, persistentSession: false })
+  assert.deepEqual(storage, { tabSession: false, persistentSession: true })
   await page.reload()
   await page.locator('#identity-pun').getByText(pun, { exact: true }).waitFor()
+  await page.locator('#enableAudio').click()
 
   await page.getByRole('button', { name: 'Contacts', exact: true }).click()
   await page.locator('#contact-label').fill('Spanish teammate')
@@ -42,7 +47,7 @@ try {
   await page.getByRole('button', { name: 'Identity', exact: true }).click()
   await page.locator('#logout').click()
   await page.locator('#sign-in').waitFor()
-  assert.equal(await page.evaluate(() => sessionStorage.getItem('pcgh-voicebridge-v3')), null)
+  assert.equal(await page.evaluate(() => localStorage.getItem('pcgh-voicebridge-v3') ?? sessionStorage.getItem('pcgh-voicebridge-v3')), null)
   await signIn(another.email, another.password, anotherPun)
   await page.getByRole('button', { name: 'Contacts', exact: true }).click()
   await page.locator('#contact-list').getByText('No contacts yet.').waitFor()
@@ -72,7 +77,7 @@ try {
   await page.locator('#reset-password-confirm').fill(replacement)
   await page.locator('#reset-password-form').getByRole('button', { name: 'Update password' }).click()
   await page.getByText('Password updated. Sign in with your new password.').waitFor()
-  assert.equal(await page.evaluate(() => sessionStorage.getItem('pcgh-voicebridge-v3')), null)
+  assert.equal(await page.evaluate(() => localStorage.getItem('pcgh-voicebridge-v3') ?? sessionStorage.getItem('pcgh-voicebridge-v3')), null)
   await signIn(account.email, replacement, pun)
   assert.deepEqual(errors, [])
   console.log('PASS GoTrue session restoration and account isolation, mobile layout, canonical contacts, password recovery and permanent PUN.')

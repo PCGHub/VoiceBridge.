@@ -30,6 +30,7 @@ try {
       guestSignals.push(socket)
     })
     const page = await context.newPage()
+    page.setDefaultTimeout(12000)
     page.on("pageerror", error => console.error("Browser script error:", error.message))
     await page.addInitScript(() => {
       const peers = []
@@ -186,6 +187,7 @@ try {
     data: { type: 'voicebridge-notification', entry },
   })), { kind: 'call', id: incoming.id, owner: incoming.recipient_id, action: 'accept' })
   await guest.getByText('This incoming call is no longer available.', { exact: true }).waitFor()
+  console.log('PASS simulated notification click cannot accept an expired call')
   console.log('PASS acknowledged ringback waveform, cadence, repeated calls, answer, decline, offline recovery, cancel and expiry')
   await host.locator('[data-tab="Messages"]').click()
   await host.locator('#messagePun').fill(pun)

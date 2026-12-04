@@ -43,7 +43,7 @@ let verificationPoll;
 function textStatus(element, message, error = false) {
   element.textContent = message;
   element.toggleAttribute("data-error", error);
-  if (element === ui.status || element === ui["identity-status"]) {
+  if (element === ui.status || element === ui["identity-status"] || element === ui["push-open-status"]) {
     element.hidden = !message;
   }
 }
