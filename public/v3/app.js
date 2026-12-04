@@ -867,10 +867,13 @@ async function heartbeat(media, call) {
 }
 
 function adjustAudioBitrate(media, quality) {
+  if (media.lastQuality === quality && media.bitrateTimer) return;
   clearTimeout(media.bitrateTimer);
+  media.lastQuality = quality;
   if (!["poor", "good", "excellent"].includes(quality)) return;
   const maxBitrate = quality === "poor" ? 12_000 : 16_000;
   media.bitrateTimer = setTimeout(async () => {
+    media.bitrateTimer = null;
     const sender = media.publication?.track?.sender;
     if (activeMedia !== media || !sender?.getParameters || !sender.setParameters) return;
     const parameters = sender.getParameters();
@@ -1434,7 +1437,7 @@ window.addEventListener("pagehide", disconnectMedia);
 
 setInterval(() => {
   if (document.hidden) return;
-  if (profile && navigator.onLine) void refreshMessages();
+  if (profile && navigator.onLine && !activeMedia) void refreshMessages();
   if (selectedTab === "Identity") void refreshVerification();
 }, 7000);
 
