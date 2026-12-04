@@ -162,3 +162,15 @@ button.danger:hover:not(:disabled) { background: #56332a; }
 #calling-setup p { margin: 12px 0; color: var(--muted); }
 #calling-setup .actions { display: grid; }
 @media(max-width:660px) { .shell { margin-top: 10px; } .topbar { flex-wrap: wrap; } .keys button { min-height: 44px; } .tabs button { font-size: 11px; } }
+
+/* Independent phone-first tabs */
+#dashboard [hidden] { display:none !important; }
+.workspace:not(:has(> section:not([hidden]))) { display:none; }
+#messagePanel .message-group { display:flex; flex-direction:column; gap:8px; }
+#messagePanel .message-group .list-item { width:fit-content; max-width:92%; align-self:flex-start; background:#203b60; border-radius:16px; }
+#messagePanel .message-group .list-item[data-direction="outgoing"] { align-self:flex-end; background:#185b9c; color:white; }
+#messagePanel [data-message-body] { font-size:var(--message-size,16px); line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; color:#f2f7ff; }
+#messageBody { width:100%; font-size:17px; line-height:1.5; }
+.profile-avatar { display:grid; place-items:center; width:84px; height:84px; margin:16px auto; border-radius:50%; background:#173c70; color:white; font-weight:700; }
+.preferences { margin:18px 0; }
+#contact-search { width:100%; }
