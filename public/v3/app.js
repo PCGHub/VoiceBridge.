@@ -707,6 +707,7 @@ async function callAction(body) {
   callActionRevision += 1;
   callActionBusy = true;
   renderCalls();
+  const actionStarted = performance.now();
   try {
     const { call, mediaCleanupPending } = await request("/api/direct-calls", body);
     if (profile !== owner) return;
@@ -720,7 +721,8 @@ async function callAction(body) {
     }
     if (call?.id) {
       callSignalingAvailable = true;
-      calls = [call, ...calls.filter(({ id }) => id !== call.id)];
+      const updated = body.action === "accept" ? {...call, localAcceptMs: performance.now() - actionStarted} : call;
+      calls = [updated, ...calls.filter(({ id }) => id !== call.id)];
       syncMedia();
     }
   } catch (error) {
@@ -994,8 +996,12 @@ function startDiagnostics(media) {
       const advice = media.reconnecting ? null : mediaAdvice(quality, navigator.onLine, media.measurement);
       const target = media.reconnecting ? null : mediaBitrate(quality, navigator.onLine, media.measurement);
       const minutes=(performance.now()-started)/60000, mb=(sent+received)/1e6, rate=mb/Math.max(minutes,0.01);
+      const timing = ms => Number.isFinite(ms) ? Math.round(ms)+" ms" : "waiting";
       diagnosticText.textContent=count?[
         "Elapsed: "+(minutes*60).toFixed(0)+" s",
+        "Accept response: "+(Number.isFinite(media.setup.accept) ? timing(media.setup.accept) : "not measured on this device"),
+        "Media setup: credentials "+timing(media.setup.credentials)+", room "+timing(media.setup.room)+", microphone "+timing(media.setup.microphone),
+        "Remote playback started: "+timing(media.setup.playback)+" from local media setup",
         "Audio RTP payload: "+mb.toFixed(3)+" MB (sent + received)",
         "Average: "+rate.toFixed(3)+" MB/min",
         "Projected 10 min: "+(rate*10).toFixed(2)+" MB; 60 min: "+(rate*60).toFixed(2)+" MB",
@@ -1169,7 +1175,7 @@ async function joinMedia(call) {
     audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     publishDefaults: { audioPreset: { maxBitrate: 16000 }, dtx: true, red: false },
   });
-  const media = { id: call.id, room, captions: new Map(), originalAudio: true, muted: false };
+  const media = { id: call.id, room, captions: new Map(), originalAudio: true, muted: false, setupStarted: performance.now(), setup: {accept: call.localAcceptMs} };
   activeMedia = media;
   ui["mute-call"].disabled = true;
   textStatus(ui.callStatus, "Connecting audio…");
@@ -1189,6 +1195,9 @@ async function joinMedia(call) {
     const audio = track.attach();
     audio.muted = !media.originalAudio;
     audio.setAttribute("playsinline", "");
+    audio.addEventListener("playing", () => {
+      if (activeMedia === media) media.setup.playback ??= performance.now() - media.setupStarted;
+    }, { once: true });
     ui.remoteAudio.append(audio);
   });
   room.on(liveKit.RoomEvent.TrackUnsubscribed, (track) => {
@@ -1232,21 +1241,27 @@ async function joinMedia(call) {
   });
 
   try {
-    await heartbeat(media, call);
+    // Accept starts both leases, and direct-media verifies both leases and membership.
+    // The first periodic renewal is sufficient, so joining needs no separate heartbeat request.
     const credentials = await request("/api/direct-media", { id: call.id });
+    media.setup.credentials = performance.now() - media.setupStarted;
     if (activeMedia !== media || profile !== owner) return;
+    const roomStarted = performance.now();
     await room.connect(credentials.url, credentials.token);
+    media.setup.room = performance.now() - roomStarted;
     if (activeMedia !== media || profile !== owner) {
       await room.disconnect();
       return;
     }
+    const microphoneStarted = performance.now();
     const publication = await room.localParticipant.setMicrophoneEnabled(true);
+    media.setup.microphone = performance.now() - microphoneStarted;
     if (activeMedia !== media) return;
     media.publication = publication;
     startDiagnostics(media);
+    media.heartbeat = setInterval(() => void heartbeat(media, call).catch(() => {}), 30_000);
     await room.startAudio().catch(() => {});
     if (activeMedia !== media) return;
-    media.heartbeat = setInterval(() => void heartbeat(media, call).catch(() => {}), 30_000);
     callRetries = null;
     media.adaptationReady = true;
     adjustAudioBitrate(media, room.localParticipant.connectionQuality);
