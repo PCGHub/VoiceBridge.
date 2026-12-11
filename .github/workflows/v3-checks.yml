@@ -1,7 +1,7 @@
 name: V3 checks
 on:
   push:
-    branches: [feature/voicebridge-v3-foundation]
+    branches: [feature/voicebridge-v3-foundation, feature/voicebridge-powered-by-netbridge]
 permissions:
   contents: read
 jobs:
