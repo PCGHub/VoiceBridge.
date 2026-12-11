@@ -336,17 +336,12 @@ async function recognizeSession(next) {
     ui.dashboard.hidden = false;
     document.body.setAttribute("data-signed-in", "");
     ui["call-mode"].value = "normal";
-    if (config.directVoice !== false && !ui["calling-setup"].open) {
-      textStatus(ui["setup-status"], "");
-      ui["calling-setup"].showModal();
-    }
+    if (!ui["calling-setup"].open) ui["calling-setup"].showModal();
     ui["share-pun"].hidden = typeof navigator.share !== "function";
     void loadPushSettings();
     void openNotification();
     textStatus(ui.accountStatus, "");
-    textStatus(ui.callStatus, config.directVoice === false
-      ? "Direct calls are unavailable in this deployment."
-      : "Ready to make or receive a call.");
+    textStatus(ui.callStatus, "Ready to make or receive a call.");
     loadPreferences();
     contactList = loadContacts();
     renderContacts();
@@ -687,16 +682,7 @@ let callActionRevision = 0;
 
 async function callAction(body) {
   if (!profile || callActionBusy) return;
-  if (["dial", "accept"].includes(body.action)) {
-    if (config.directVoice === false) {
-      textStatus(ui.callStatus, "Direct calls are unavailable in this deployment.", true);
-      return;
-    }
-    if (!callingReady) {
-      if (!ui["calling-setup"].open) ui["calling-setup"].showModal();
-      return;
-    }
-  }
+  if (!callingReady && ["dial", "accept"].includes(body.action)) { ui["calling-setup"].showModal(); return; }
   if (body.action === "end") {
     clearMicrophoneConsent(body.id);
     disconnectMedia();
