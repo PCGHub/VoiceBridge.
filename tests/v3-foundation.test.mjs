@@ -44,3 +44,38 @@ test('the direct dialer and private inboxes require authentication', async t => 
     await response.text()
   }
 })
+
+test('V3 identity bootstrap keeps both routes and reports safe deployment errors', async t => {
+  const names = ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY']
+  const previous = names.map(name => process.env[name])
+  t.after(() => names.forEach((name, index) => {
+    if (previous[index] === undefined) delete process.env[name]
+    else process.env[name] = previous[index]
+  }))
+  const base = await boot(t)
+  const config = path => fetch(base + path)
+  process.env.SUPABASE_URL = 'https://voicebridge-fixture.supabase.co'
+  delete process.env.SUPABASE_ANON_KEY
+  delete process.env.SUPABASE_PUBLISHABLE_KEY
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_fixture'
+  const missing = await config('/api/v3/identity-config')
+  assert.equal(missing.status, 503)
+  assert.equal((await missing.json()).code, 'VOICEBRIDGE_AUTH_PUBLIC_KEY_MISSING')
+
+  process.env.SUPABASE_PUBLISHABLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const invalid = await config('/api/v3/identity-config')
+  assert.equal(invalid.status, 503)
+  assert.deepEqual(await invalid.json(), {
+    code: 'VOICEBRIDGE_AUTH_PUBLIC_KEY_INVALID', error: 'Account service unavailable.',
+  })
+
+  process.env.SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_fixture'
+  for (const path of ['/api/v3/identity-config', '/api/identity-config']) {
+    const response = await config(path)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    const payload = await response.json()
+    assert.equal(payload.url, process.env.SUPABASE_URL)
+    assert.equal(payload.key, 'sb_publishable_fixture')
+  }
+})

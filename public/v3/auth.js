@@ -47,11 +47,21 @@ function browserStorage() {
 }
 
 export async function loadAuth() {
-  const response = await fetch("/api/identity-config", {
+  const response = await fetch("/api/v3/identity-config", {
     cache: "no-store",
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new Error("Account service is unavailable in this deployment.");
+  if (!response.ok) {
+    const details = await response.json().catch(() => null);
+    const code = details?.code;
+    const known = [
+      "VOICEBRIDGE_AUTH_URL_MISSING", "VOICEBRIDGE_AUTH_URL_INVALID",
+      "VOICEBRIDGE_AUTH_PUBLIC_KEY_MISSING", "VOICEBRIDGE_AUTH_PUBLIC_KEY_INVALID",
+      "VOICEBRIDGE_AUTH_CONFIG_UNAVAILABLE",
+    ];
+    const reference = known.includes(code) ? code : "VOICEBRIDGE_AUTH_ENDPOINT_UNAVAILABLE";
+    throw new Error(`Account service is unavailable in this deployment. Reference: ${reference}.`);
+  }
   const config = await response.json();
   if (typeof window.supabase?.createClient !== "function") throw new Error("Sign-in library failed to load. Refresh and try again.");
   const origin = new URL(config.url);

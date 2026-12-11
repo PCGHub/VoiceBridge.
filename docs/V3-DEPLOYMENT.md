@@ -45,3 +45,23 @@ Never paste keys or tokens into deployment logs, issue comments, shell history, 
 5. Complete the acceptance checklist with two real accounts and physical devices. Validate the V2.2 fallback independently, record failures and remove only explicitly isolated test data.
 
 Use the previous Ready preview as the rollback target if this preview fails. Keep database changes additive and preserve the schema and rows; if needed, disable the preview or its feature flags and use a reviewed forward fix. Production promotion remains separate.
+
+### Identity bootstrap diagnostics
+
+The V3 browser uses `/api/v3/identity-config` directly. The original
+`/api/identity-config` route remains available. A protected Preview operator
+can inspect the endpoint from an authorized session without copying its
+configuration response. Runtime logs contain only a fixed reason code:
+
+| Code | Check in the existing VoiceBridge Preview project |
+| --- | --- |
+| `VOICEBRIDGE_AUTH_URL_MISSING` / `VOICEBRIDGE_AUTH_URL_INVALID` | Confirm `SUPABASE_URL` is the existing VoiceBridge V3 HTTPS origin, with no credentials or path. |
+| `VOICEBRIDGE_AUTH_PUBLIC_KEY_MISSING` / `VOICEBRIDGE_AUTH_PUBLIC_KEY_INVALID` | Confirm `SUPABASE_PUBLISHABLE_KEY` or the legacy `SUPABASE_ANON_KEY` is a valid public key from that same project. |
+| `VOICEBRIDGE_AUTH_ENDPOINT_UNAVAILABLE` | Verify Deployment Protection access, the function route and Vercel runtime status. |
+| `VOICEBRIDGE_AUTH_CONFIG_UNAVAILABLE` | Review the Vercel function failure for the exact Preview commit. |
+
+A successful bootstrap verifies only that the URL and public key have valid
+forms. Confirm project and key pairing in the authorized Supabase dashboard,
+then validate Auth and PUN lifecycle using approved accounts on Preview.
+Keep the existing VoiceBridge account store, exact Preview redirect URL,
+and server credentials. Never substitute the standalone NetBridge project.

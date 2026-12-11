@@ -11,7 +11,13 @@ export default function handler(request, response) {
   if (request.method !== 'GET') return send(405, { error: 'Use GET.' });
   try {
     return send(200, { ...publicAuthConfig(), directVoice: directMediaEnabled(), directMultilingual: directMediaEnabled() && directMultilingualEnabled() });
-  } catch {
-    return send(503, { error: 'Account service unavailable.' });
+  } catch (error) {
+    // Only fixed reason codes reach runtime logs. Never log the config, request or exception.
+    const code = [
+      'VOICEBRIDGE_AUTH_URL_MISSING', 'VOICEBRIDGE_AUTH_URL_INVALID',
+      'VOICEBRIDGE_AUTH_PUBLIC_KEY_MISSING', 'VOICEBRIDGE_AUTH_PUBLIC_KEY_INVALID',
+    ].includes(error?.code) ? error.code : 'VOICEBRIDGE_AUTH_CONFIG_UNAVAILABLE';
+    console.warn('[identity-config]', code);
+    return send(503, { code, error: 'Account service unavailable.' });
   }
 }

@@ -754,6 +754,7 @@ export function createVoiceBridge(options) {
     ['/api/direct-media', directMedia],
     ['/api/identity', identityHandler],
     ['/api/identity-config', identityConfig],
+    ['/api/v3/identity-config', identityConfig],
     ['/api/config', handlers.config],
     ['/api/rooms', handlers.rooms],
     ['/api/token', handlers.token],

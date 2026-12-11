@@ -107,17 +107,28 @@ export async function verifiedUser(token, {
   return user;
 }
 
+function publicConfigError(code) {
+  return Object.assign(new AuthError(503, 'Account service unavailable.'), { code });
+}
+
 export function publicAuthConfig({
   url = process.env.SUPABASE_URL,
   key = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY,
   serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY,
 } = {}) {
-  const base = supabaseOrigin(url);
-  if (typeof key !== 'string' || key === serviceKey || !key) throw new AuthError(503);
+  if (!url) throw publicConfigError('VOICEBRIDGE_AUTH_URL_MISSING');
+  let base;
+  try {
+    base = supabaseOrigin(url);
+  } catch {
+    throw publicConfigError('VOICEBRIDGE_AUTH_URL_INVALID');
+  }
+  if (!key) throw publicConfigError('VOICEBRIDGE_AUTH_PUBLIC_KEY_MISSING');
+  if (typeof key !== 'string' || key === serviceKey) throw publicConfigError('VOICEBRIDGE_AUTH_PUBLIC_KEY_INVALID');
   if (/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) return { url: base.origin, key };
   try {
     const claims = decodePayload(key);
     if (claims.role === 'anon' && claims.iss === 'supabase') return { url: base.origin, key };
   } catch {}
-  throw new AuthError(503, 'Account service unavailable.');
+  throw publicConfigError('VOICEBRIDGE_AUTH_PUBLIC_KEY_INVALID');
 }
