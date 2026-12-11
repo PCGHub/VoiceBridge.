@@ -16,10 +16,10 @@ async function boot(t) {
 
 test('V3 is mounted independently and preserves the original V2 routes', async t => {
   const base = await boot(t)
-  const [v3, index, call, browserAuth] = await Promise.all(
-    ['/v3', '/', '/call', '/v3/supabase.js'].map(path => fetch(base + path)),
+  const [v3, index, call, browserAuth, connectivity] = await Promise.all(
+    ['/v3', '/', '/call', '/v3/supabase.js', '/v3/netbridge-connectivity.js'].map(path => fetch(base + path)),
   )
-  for (const response of [v3, index, call, browserAuth]) assert.equal(response.status, 200)
+  for (const response of [v3, index, call, browserAuth, connectivity]) assert.equal(response.status, 200)
   const [dashboard, legacy, invite, sdk] = await Promise.all([v3.text(), index.text(), call.text(), browserAuth.text()])
   assert.match(dashboard, /VoiceBridge/i)
   assert.match(dashboard, /href="\/"[^>]*>[\s\S]{0,65}(translation|multilingual)/i)
@@ -27,6 +27,7 @@ test('V3 is mounted independently and preserves the original V2 routes', async t
   assert.notEqual(dashboard, legacy)
   assert.equal(legacy, invite)
   assert.ok(sdk.length > 1000)
+  assert.match(await connectivity.text(), /export function mediaAdvice/)
 })
 
 test('the direct dialer and private inboxes require authentication', async t => {

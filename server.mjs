@@ -33,6 +33,7 @@ const staticFiles = new Map([
   ['/v3/', ['v3/index.html', 'text/html; charset=utf-8']],
   ['/v3/app.js', ['v3/app.js', 'text/javascript; charset=utf-8']],
   ['/v3/auth.js', ['v3/auth.js', 'text/javascript; charset=utf-8']],
+  ['/v3/netbridge-connectivity.js', ['v3/netbridge-connectivity.js', 'text/javascript; charset=utf-8']],
   ['/v3/push.js', ['v3/push.js', 'text/javascript; charset=utf-8']],
   ['/v3/sw.js', ['v3/sw.js', 'text/javascript; charset=utf-8']],
   ['/v3/icon.svg', ['v3/icon.svg', 'image/svg+xml']],
