@@ -336,12 +336,17 @@ async function recognizeSession(next) {
     ui.dashboard.hidden = false;
     document.body.setAttribute("data-signed-in", "");
     ui["call-mode"].value = "normal";
-    if (!ui["calling-setup"].open) ui["calling-setup"].showModal();
+    if (config.directVoice !== false && !ui["calling-setup"].open) {
+      textStatus(ui["setup-status"], "");
+      ui["calling-setup"].showModal();
+    }
     ui["share-pun"].hidden = typeof navigator.share !== "function";
     void loadPushSettings();
     void openNotification();
     textStatus(ui.accountStatus, "");
-    textStatus(ui.callStatus, "Ready to make or receive a call.");
+    textStatus(ui.callStatus, config.directVoice === false
+      ? "Direct calls are unavailable in this deployment."
+      : "Ready to make or receive a call.");
     loadPreferences();
     contactList = loadContacts();
     renderContacts();
@@ -682,7 +687,16 @@ let callActionRevision = 0;
 
 async function callAction(body) {
   if (!profile || callActionBusy) return;
-  if (!callingReady && ["dial", "accept"].includes(body.action)) { ui["calling-setup"].showModal(); return; }
+  if (["dial", "accept"].includes(body.action)) {
+    if (config.directVoice === false) {
+      textStatus(ui.callStatus, "Direct calls are unavailable in this deployment.", true);
+      return;
+    }
+    if (!callingReady) {
+      if (!ui["calling-setup"].open) ui["calling-setup"].showModal();
+      return;
+    }
+  }
   if (body.action === "end") {
     clearMicrophoneConsent(body.id);
     disconnectMedia();
@@ -1778,21 +1792,43 @@ ui["recent-toggle"].addEventListener("click", () => { showAllRecent = !showAllRe
 ui["dial-shortcut"].addEventListener("click", () => selectDialNumber(ui.pun.value));
 ui.enableAudio.addEventListener("click", async () => {
   const owner = profile;
+  if (!owner) return;
   ui.enableAudio.disabled = true;
+  textStatus(ui["setup-status"], "Waiting for microphone permission. Check your browser prompt.");
+  let timer;
   try {
-    const audio = enableAudio({ quiet: true });
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    stream.getTracks().forEach(track => track.stop());
-    await audio;
-    if (profile !== owner || !owner) return;
-    if (audioContext && audioContext.state !== "running") throw new Error("Audio blocked");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      textStatus(ui["setup-status"], "Microphone access is unavailable in this browser.", true);
+      return;
+    }
+    // Sound unlock can wait on the browser. Microphone setup must not wait on it.
+    void enableAudio({ quiet: true });
+    const microphone = navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+      stream.getTracks().forEach(track => track.stop());
+      return true;
+    });
+    const timedOut = new Promise(resolve => { timer = setTimeout(() => resolve(false), 20000); });
+    const allowed = await Promise.race([microphone, timedOut]);
+    if (profile !== owner) return;
+    if (!allowed) {
+      textStatus(ui["setup-status"], "Respond to the microphone prompt, then select Enable calling again.", true);
+      return;
+    }
     callingReady = true;
+    textStatus(ui["setup-status"], "");
     ui["calling-setup"].close();
     callListSignature = undefined;
     renderCalls();
-  } catch {
-    textStatus(ui["setup-status"], "Allow microphone and sound in browser settings, then try again.", true);
-  } finally { ui.enableAudio.disabled = false; }
+  } catch (error) {
+    if (profile !== owner) return;
+    const message = error.name === "NotAllowedError"
+      ? "Allow microphone access in your browser's site settings, then try again."
+      : "Check that your microphone is connected and available, then try again.";
+    textStatus(ui["setup-status"], message, true);
+  } finally {
+    clearTimeout(timer);
+    ui.enableAudio.disabled = false;
+  }
 });
 document.querySelectorAll("[data-tab]").forEach((control) => control.addEventListener("click", () => {
   const tab = control.dataset.tab;
