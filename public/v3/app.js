@@ -912,7 +912,7 @@ diagnosticText.style.whiteSpace="pre-wrap";
 diagnosticPanel.append(diagnosticTitle,diagnosticText);
 ui["call-panel"].after(diagnosticPanel);
 function startDiagnostics(media) {
-  const started=performance.now(), totals=new Map();
+  const started=performance.now(), totals=new Map(), inboundBuffers=new Map();
   let sent=0, received=0, busy=false;
   diagnosticPanel.hidden=false;
   diagnosticText.textContent="Collecting audio RTP statistics…";
@@ -931,6 +931,7 @@ function startDiagnostics(media) {
       }
       if(activeMedia!==media)return;
       let loss=0, packets=0, jitter=0, rtt=0, count=0;
+      let bufferedSeconds=0, emittedSamples=0;
       const seen=new Set();
       for(const report of reports) for(const stat of report.values()){
         if(seen.has(stat.id))continue;
@@ -944,6 +945,14 @@ function startDiagnostics(media) {
         const delta=previous===undefined?bytes:Math.max(0,bytes-previous);
         totals.set(stat.id,bytes);
         if(outbound)sent+=delta;else{received+=delta;loss+=Math.max(0,stat.packetsLost||0);packets+=stat.packetsReceived||0;jitter=Math.max(jitter,stat.jitter||0);}
+        if (!outbound && Number.isFinite(stat.jitterBufferDelay) && Number.isFinite(stat.jitterBufferEmittedCount)) {
+          const previousBuffer = inboundBuffers.get(stat.id);
+          if (previousBuffer && stat.jitterBufferEmittedCount > previousBuffer.samples && stat.jitterBufferDelay >= previousBuffer.delay) {
+            bufferedSeconds += stat.jitterBufferDelay - previousBuffer.delay;
+            emittedSamples += stat.jitterBufferEmittedCount - previousBuffer.samples;
+          }
+          inboundBuffers.set(stat.id, { delay: stat.jitterBufferDelay, samples: stat.jitterBufferEmittedCount });
+        }
       }
       const minutes=(performance.now()-started)/60000, mb=(sent+received)/1e6, rate=mb/Math.max(minutes,0.01);
       diagnosticText.textContent=count?[
@@ -953,6 +962,7 @@ function startDiagnostics(media) {
         "Projected 10 min: "+(rate*10).toFixed(2)+" MB; 60 min: "+(rate*60).toFixed(2)+" MB",
         "Inbound packet loss: "+(packets+loss? (100*loss/(packets+loss)).toFixed(1)+"%":"unavailable"),
         "Jitter: "+(jitter*1000).toFixed(0)+" ms; RTT: "+(rtt?(rtt*1000).toFixed(0)+" ms":"unavailable"),
+        "Receive buffer: "+(emittedSamples ? (1000*bufferedSeconds/emittedSamples).toFixed(0)+" ms" : "unavailable"),
         "Reconnect events: "+(media.reconnectCount||0),
         "Excludes protocol overhead, signaling and other app traffic. Not total mobile data."
       ].join("\n"):"Audio statistics unavailable on this browser.";
@@ -1127,6 +1137,15 @@ async function joinMedia(call) {
 
   room.on(liveKit.RoomEvent.TrackSubscribed, (track) => {
     if (activeMedia !== media || track.kind !== liveKit.Track.Kind.Audio) return;
+    if (call.mode === "normal") {
+      try {
+        const receiver = track.receiver;
+        if (receiver && "jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 60;
+        else if (receiver && "playoutDelayHint" in receiver) track.setPlayoutDelay(0.06);
+      } catch {
+        // Keep the browser's default buffering if it rejects the preference.
+      }
+    }
     const audio = track.attach();
     audio.muted = !media.originalAudio;
     audio.setAttribute("playsinline", "");
