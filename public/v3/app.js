@@ -1,3 +1,4 @@
+import { mediaAdvice, mediaBitrate } from "./netbridge-connectivity.js";
 import { accountCallback, accountRedirect, clearAccountCallback, loadAuth } from "./auth.js";
 import { closeStaleCalls, deviceOwner, pushDefaults, pushSupported, removeDevice, saveDevice } from "./push.js";
 
@@ -1090,7 +1091,8 @@ function adjustAudioBitrate(media, quality) {
   clearTimeout(media.bitrateTimer);
   media.lastQuality = quality;
   if (!["poor", "good", "excellent"].includes(quality)) return;
-  const maxBitrate = quality === "poor" ? 12_000 : 16_000;
+  const maxBitrate = mediaBitrate(quality, navigator.onLine);
+  if (maxBitrate === null) return;
   media.bitrateTimer = setTimeout(async () => {
     media.bitrateTimer = null;
     const sender = media.publication?.track?.sender;
@@ -1136,11 +1138,14 @@ async function joinMedia(call) {
   room.on(liveKit.RoomEvent.ConnectionQualityChanged, (quality, participant) => {
     if (activeMedia !== media || participant !== room.localParticipant) return;
     const labels = { excellent: "Excellent", good: "Good", poor: "Poor", lost: "Connection lost", unknown: "Checking connection" };
-    textStatus(ui["connection-quality"], labels[quality] ?? "Checking connection");
+    const advice = mediaAdvice(quality, navigator.onLine);
+    textStatus(ui["connection-quality"], (labels[quality] ?? "Checking connection") + (advice?.mode === "low-data" ? " · Low-data mode" : ""));
     adjustAudioBitrate(media, quality);
   });
   room.on(liveKit.RoomEvent.Reconnecting, () => {
     if (activeMedia === media) {
+      clearTimeout(media.bitrateTimer);
+      media.bitrateTimer = null;
       media.reconnectCount=(media.reconnectCount||0)+1;
       textStatus(ui.callStatus, "Network interrupted. Reconnecting…");
       textStatus(ui["connection-quality"], "Reconnecting");
@@ -1149,6 +1154,7 @@ async function joinMedia(call) {
   room.on(liveKit.RoomEvent.Reconnected, () => {
     if (activeMedia === media) {
       textStatus(ui.callStatus, "Call audio recovered.");
+      adjustAudioBitrate(media, room.localParticipant.connectionQuality);
       void heartbeat(media, call).catch(() => {});
     }
   });
