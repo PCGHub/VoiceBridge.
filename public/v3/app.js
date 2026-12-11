@@ -257,6 +257,8 @@ function setSignedOut() {
   session = null;
   profile = null;
   textStatus(document.getElementById("connectivity-check-status"), "");
+  document.getElementById("simulation-record-form").reset();
+  textStatus(document.getElementById("simulation-record-status"), "");
   localPhoto = "";
   ui["profile-avatar"].replaceChildren();
   ui["display-name"].value = "";
@@ -1812,6 +1814,27 @@ connectivityCheck.addEventListener("click", async () => {
     if (profile === owner) textStatus(connectivityStatus, error.message, true);
   } finally {
     connectivityCheck.disabled = false;
+  }
+});
+const simulationRecordForm = document.getElementById("simulation-record-form");
+const simulationRecordId = document.getElementById("simulation-record-id");
+const simulationRecordStatus = document.getElementById("simulation-record-status");
+simulationRecordForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const owner = profile;
+  if (!owner) return;
+  const button = simulationRecordForm.querySelector("button");
+  button.disabled = true;
+  textStatus(simulationRecordStatus, "Looking up the simulation record…");
+  try {
+    const result = await request("/api/v3/connectivity?order=" + encodeURIComponent(simulationRecordId.value.trim()));
+    if (profile !== owner) return;
+    if (result.simulation !== true || !result.record) throw new Error("Simulation record unavailable.");
+    textStatus(simulationRecordStatus, "Simulation record found. Status: " + result.record.state + ".");
+  } catch (error) {
+    if (profile === owner) textStatus(simulationRecordStatus, error.message, true);
+  } finally {
+    button.disabled = false;
   }
 });
 ui["setup-logout"].addEventListener("click", () => void signOut());

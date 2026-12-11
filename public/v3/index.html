@@ -207,6 +207,15 @@
         <dl class="profile"><div><dt>Email</dt><dd id="profile-email"></dd></div><div><dt>PCGH number</dt><dd id="profile-pun"></dd></div></dl>
         <button id="check-connectivity" type="button">Check NetBridge assistance</button>
         <p id="connectivity-check-status" role="status"></p>
+        <details>
+          <summary>Simulation record lookup</summary>
+          <form id="simulation-record-form">
+            <label for="simulation-record-id">Simulation record ID</label>
+            <input id="simulation-record-id" type="text" maxlength="36" required autocomplete="off">
+            <button type="submit">Look up record</button>
+          </form>
+          <p id="simulation-record-status" role="status"></p>
+        </details>
         <div class="form preferences"><label>Ringtone<select id="ringtone-choice"><option value="460">Classic</option><option value="660">Bright</option><option value="330">Soft</option><option value="520">Chime</option><option value="780">Digital</option></select></label><button id="ringtone-preview" type="button">Preview ringtone</button><label>Message text size<select id="message-size"><option value="16">Standard</option><option value="19">Large</option><option value="22">Extra large</option></select></label><label>Message font<select id="message-font"><option value="system-ui">Default</option><option value="serif">Serif</option><option value="monospace">Monospace</option></select></label><label>Message color<select id="message-color"><option value="#185b9c">Blue</option><option value="#344b70">Slate</option><option value="#245c50">Teal</option></select></label><label><input type="checkbox" id="ring-vibrate"> Vibrate on incoming calls (supported devices)</label><p class="status" id="preferences-status" role="status">Preferences are saved on this device.</p></div>
         <fieldset class="form preferences">
           <legend>Background notifications</legend>
