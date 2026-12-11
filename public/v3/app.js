@@ -256,6 +256,7 @@ function setSignedOut() {
   cloudReady=false; cloudContacts=new Map(); cloudPhoto='';
   session = null;
   profile = null;
+  textStatus(document.getElementById("connectivity-check-status"), "");
   localPhoto = "";
   ui["profile-avatar"].replaceChildren();
   ui["display-name"].value = "";
@@ -1792,6 +1793,27 @@ ui["hang-up"].addEventListener("click", () => {
   if (active) void callAction({ id: active.id, action: "end" });
 });
 ui["calling-setup"].addEventListener("cancel", event => event.preventDefault());
+const connectivityCheck = document.getElementById("check-connectivity");
+const connectivityStatus = document.getElementById("connectivity-check-status");
+connectivityCheck.addEventListener("click", async () => {
+  const owner = profile;
+  if (!owner) return;
+  connectivityCheck.disabled = true;
+  textStatus(connectivityStatus, "Checking your VoiceBridge identity…");
+  try {
+    const result = await request("/api/v3/connectivity");
+    if (profile !== owner) return;
+    if (result.pun !== owner.pun || result.simulation !== true || result.eligible !== false
+        || result.reason !== "NO_VERIFIED_CONNECTIVITY_EVIDENCE") {
+      throw new Error("The connectivity check could not verify your VoiceBridge identity.");
+    }
+    textStatus(connectivityStatus, "NetBridge recognized your PCGH number. This simulation needs verified connectivity evidence before assistance can be offered.");
+  } catch (error) {
+    if (profile === owner) textStatus(connectivityStatus, error.message, true);
+  } finally {
+    connectivityCheck.disabled = false;
+  }
+});
 ui["setup-logout"].addEventListener("click", () => void signOut());
 ui["recent-toggle"].addEventListener("click", () => { showAllRecent = !showAllRecent; renderCalls(); });
 ui["dial-shortcut"].addEventListener("click", () => selectDialNumber(ui.pun.value));

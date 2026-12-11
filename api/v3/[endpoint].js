@@ -1,3 +1,4 @@
+import connectivity from '../../identity/http/connectivity.js'
 import push from '../../identity/http/push.js'
 import directCalls from '../../identity/http/direct-calls.js'
 import directMedia from '../../identity/http/direct-media.js'
@@ -8,6 +9,7 @@ import verification from '../../identity/http/verification.js'
 import { apiHandlers } from '../../server.mjs'
 
 const routes = new Map([
+  ['connectivity', connectivity],
   ['direct-azure', apiHandlers.directAzure],
   ['direct-calls', directCalls],
   ['push', push],

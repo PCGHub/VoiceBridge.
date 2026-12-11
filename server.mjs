@@ -5,6 +5,7 @@ import { directMultilingualEnabled, runDirectCall, sweepDirectCalls } from './id
 import { createMultilingualCallCheck, MultilingualAccessError } from './identity/multilingual-session.mjs'
 import push from './identity/http/push.js'
 import { maintainPush } from './identity/push.mjs'
+import connectivity from './identity/http/connectivity.js'
 import directCalls from './identity/http/direct-calls.js'
 import directMedia from './identity/http/direct-media.js'
 import identityHandler from './identity/http/identity.js'
@@ -748,6 +749,7 @@ export function createVoiceBridge(options) {
   const handlers = options ? createApi(options) : apiHandlers
   const assets = options?.assets ?? new URL('./public/', import.meta.url)
   const routes = new Map([
+    ['/api/v3/connectivity', connectivity],
     ['/api/direct-calls', directCalls],
     ['/api/push', push],
     ['/api/messages', messagesHandler],

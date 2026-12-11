@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createIdentityService } from '../identity/accounts.mjs';
+import { createConnectivityHandler } from '../identity/http/connectivity.js';
 import { AuthError, publicAuthConfig, readBearer, verifiedUser } from '../identity/auth.mjs';
 import { generatePunCandidate, normalizePun } from '../identity/pun.mjs';
 
@@ -119,4 +120,49 @@ test('public Auth configuration refuses every recognized server-key format', () 
   assert.throws(() => publicAuthConfig({ url, key: 'sb_secret_server' }), AuthError);
   assert.throws(() => publicAuthConfig({ url, key: token({ role: 'service_role', iss: 'supabase' }) }), AuthError);
   assert.throws(() => publicAuthConfig({ url, key: 'sb_publishable_browser', serviceKey: 'sb_publishable_browser' }), AuthError);
+});
+
+test('connectivity simulation uses the verified VoiceBridge account and its own permanent PUN', async t => {
+  const previous = { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_PUBLISHABLE_KEY };
+  process.env.SUPABASE_URL = url;
+  process.env.SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_browser';
+  t.after(() => {
+    for (const [name, value] of [['SUPABASE_URL', previous.url], ['SUPABASE_PUBLISHABLE_KEY', previous.key]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  const first = token();
+  const second = token({ sub: sessionId });
+  const subjects = new Map([[first, [uid, '8161622648']], [second, [sessionId, '9161622648']]]);
+  let reads = 0;
+  const handler = createConnectivityHandler({
+    fetcher: async (endpoint, options) => {
+      assert.equal(options.headers.apikey, 'sb_publishable_browser');
+      const actor = subjects.get(options.headers.Authorization.slice(7));
+      if (!actor) return new Response(null, { status: 401 });
+      if (endpoint.pathname === '/auth/v1/user') return Response.json({ ...account, id: actor[0] });
+      assert.equal(endpoint.pathname, '/rest/v1/v3_identities');
+      assert.equal(endpoint.searchParams.get('user_id'), 'eq.' + actor[0]);
+      assert.equal(endpoint.searchParams.get('select'), 'pun');
+      reads++;
+      return Response.json([{ pun: actor[1] }]);
+    },
+  });
+  const request = async (bearer, method = 'GET') => {
+    const response = { setHeader() {}, end(body) { this.body = JSON.parse(body); } };
+    // A caller-supplied subject never overrides the verified account.
+    await handler({ method, url: '/api/v3/connectivity?user_id=' + uid, headers: bearer ? { authorization: 'Bearer ' + bearer } : {} }, response);
+    return [response.statusCode, response.body];
+  };
+
+  assert.equal((await request())[0], 401);
+  assert.equal((await request(token({ client_id: 'other' })))[0], 401);
+  assert.equal((await request(first, 'POST'))[0], 405);
+  assert.deepEqual(await request(first), [200, {
+    pun: '8161622648', simulation: true, eligible: false, reason: 'NO_VERIFIED_CONNECTIVITY_EVIDENCE',
+  }]);
+  assert.equal((await request(second))[1].pun, '9161622648');
+  assert.equal(reads, 2);
 });
