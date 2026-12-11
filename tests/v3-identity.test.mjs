@@ -161,7 +161,7 @@ test('connectivity simulation uses the verified VoiceBridge account and its own 
   assert.equal((await request(token({ client_id: 'other' })))[0], 401);
   assert.equal((await request(first, 'POST'))[0], 405);
   assert.deepEqual(await request(first), [200, {
-    pun: '8161622648', simulation: true, eligible: false, reason: 'NO_VERIFIED_CONNECTIVITY_EVIDENCE',
+    pun: '8161622648', simulation: true, eligible: false, dataBalance: 'unknown', reason: 'NO_VERIFIED_CONNECTIVITY_EVIDENCE',
   }]);
   assert.equal((await request(second))[1].pun, '9161622648');
   assert.equal(reads, 2);

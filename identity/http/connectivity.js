@@ -73,6 +73,7 @@ export function createConnectivityHandler({ fetcher = fetch } = {}) {
         pun: rows[0].pun,
         simulation: true,
         eligible: false,
+        dataBalance: 'unknown',
         reason: 'NO_VERIFIED_CONNECTIVITY_EVIDENCE',
       })
     } catch (error) {

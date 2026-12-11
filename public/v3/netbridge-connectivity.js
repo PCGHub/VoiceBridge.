@@ -10,15 +10,46 @@ export function assessConnectivity(observation) {
 
 export function recommendedOpusBitrateKbps(quality) {return ({excellent:28,good:16,poor:10,extreme:7,offline:0})[quality];}
 
-export function mediaAdvice(quality, online = true) {
+// A fresh WebRTC sample can lower the bitrate even before the SDK label changes.
+export function mediaAdvice(quality, online = true, measurement, now = performance.now()) {
   if (!online || quality === "lost") return assessConnectivity({online:false,type:"unknown"});
+  if (quality !== "poor" && measurement && Number.isFinite(measurement.at)
+      && now >= measurement.at && now - measurement.at <= 10000
+      && Number.isFinite(measurement.latencyMs) && measurement.latencyMs >= 0
+      && Number.isFinite(measurement.packetLossRatio) && measurement.packetLossRatio >= 0
+      && measurement.packetLossRatio <= 1) {
+    return assessConnectivity({online:true,type:"unknown",latencyMs:measurement.latencyMs,packetLossRatio:measurement.packetLossRatio});
+  }
   // SDK quality is categorical; these are policy mappings, not measured RTT.
   if (!["excellent","good","poor"].includes(quality)) return null;
   const observation = {online:true,type:"unknown",latencyMs:({excellent:100,good:200,poor:400})[quality]};
   return assessConnectivity(observation);
 }
-export function mediaBitrate(quality, online = true) {
-  const advice = mediaAdvice(quality, online);
+export function mediaBitrate(quality, online = true, measurement, now) {
+  const advice = mediaAdvice(quality, online, measurement, now);
   // Preserve VoiceBridge's existing 16 kbps ceiling.
   return advice?.canInitiateCall ? Math.min(16000, recommendedOpusBitrateKbps(advice.quality)*1000) : null;
+}
+
+// Adapted from NetBridge packages/core/src/probe.ts. Request failures describe
+// endpoint reachability and are never used as audio packet loss or data balance.
+export function summarizeProbes(samples) {
+  const successful = samples.filter(sample => sample.ok && Number.isFinite(sample.ms) && sample.ms >= 0);
+  const sorted = successful.map(sample => sample.ms).sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  const latency = !sorted.length ? null : sorted.length % 2
+    ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  return {
+    reachable: samples.length ? successful.includes(samples.at(-1)) : null,
+    latency,
+    requestFailureRatio: samples.length ? (samples.length - successful.length) / samples.length : null,
+  };
+}
+
+export function inboundPacketDelta(previous, current) {
+  if (!previous || !Number.isFinite(current.received) || !Number.isFinite(current.lost)
+      || current.received < previous.received || current.lost < previous.lost) return null;
+  const received = current.received - previous.received;
+  const lost = current.lost - previous.lost;
+  return received + lost > 0 ? {received, lost} : null;
 }

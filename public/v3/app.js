@@ -1,4 +1,4 @@
-import { mediaAdvice, mediaBitrate } from "./netbridge-connectivity.js";
+import { inboundPacketDelta, mediaAdvice, mediaBitrate, summarizeProbes } from "./netbridge-connectivity.js";
 import { accountCallback, accountRedirect, clearAccountCallback, loadAuth } from "./auth.js";
 import { closeStaleCalls, deviceOwner, pushDefaults, pushSupported, removeDevice, saveDevice } from "./push.js";
 
@@ -916,12 +916,34 @@ diagnosticPanel.append(diagnosticTitle,diagnosticText);
 ui["call-panel"].after(diagnosticPanel);
 function startDiagnostics(media) {
   const started=performance.now(), totals=new Map(), inboundBuffers=new Map();
-  let sent=0, received=0, busy=false;
+  const packetCounters = new Map();
+  const probes = [];
+  let sent=0, received=0, busy=false, lastProbeAt=-Infinity, probePending=false;
+  async function probe(now) {
+    if (probePending || !navigator.onLine || now - lastProbeAt < 15000) return;
+    probePending = true;
+    lastProbeAt = now;
+    let ok = false;
+    try {
+      const response = await fetch("/v3/netbridge-connectivity.js", {
+        method: "HEAD", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(3000),
+      });
+      ok = response.ok && response.headers.get("content-type")?.includes("javascript") === true;
+    } catch {
+      // A failed HTTP probe does not imply the existing media path is down.
+    } finally {
+      probePending = false;
+    }
+    if (activeMedia !== media) return;
+    probes.push({ok, ms:performance.now()-now});
+    if (probes.length > 3) probes.shift();
+  }
   diagnosticPanel.hidden=false;
   diagnosticText.textContent="Collecting audio RTP statistics…";
   async function sample(){
     if(busy || activeMedia!==media)return;
     busy=true;
+    void probe(performance.now());
     try {
       const reports=[];
       const sender=media.publication?.track?.sender;
@@ -934,12 +956,12 @@ function startDiagnostics(media) {
       }
       if(activeMedia!==media)return;
       let loss=0, packets=0, jitter=0, rtt=0, count=0;
-      let bufferedSeconds=0, emittedSamples=0;
+      let bufferedSeconds=0, emittedSamples=0, windowReceived=0, windowLost=0;
       const seen=new Set();
       for(const report of reports) for(const stat of report.values()){
         if(seen.has(stat.id))continue;
         seen.add(stat.id);
-        if(stat.type==="remote-inbound-rtp" && Number.isFinite(stat.roundTripTime))rtt=Math.max(rtt,stat.roundTripTime);
+        if(stat.type==="remote-inbound-rtp" && (stat.kind??stat.mediaType)==="audio" && Number.isFinite(stat.roundTripTime))rtt=Math.max(rtt,stat.roundTripTime);
         if(!["inbound-rtp","outbound-rtp"].includes(stat.type)||(stat.kind??stat.mediaType)!=="audio")continue;
         const outbound=stat.type==="outbound-rtp", bytes=outbound?stat.bytesSent:stat.bytesReceived;
         if(!Number.isFinite(bytes))continue;
@@ -948,6 +970,12 @@ function startDiagnostics(media) {
         const delta=previous===undefined?bytes:Math.max(0,bytes-previous);
         totals.set(stat.id,bytes);
         if(outbound)sent+=delta;else{received+=delta;loss+=Math.max(0,stat.packetsLost||0);packets+=stat.packetsReceived||0;jitter=Math.max(jitter,stat.jitter||0);}
+        if (!outbound && Number.isFinite(stat.packetsReceived) && Number.isFinite(stat.packetsLost)) {
+          const current = {received:stat.packetsReceived, lost:stat.packetsLost};
+          const recent = inboundPacketDelta(packetCounters.get(stat.id), current);
+          if (recent) { windowReceived += recent.received; windowLost += recent.lost; }
+          packetCounters.set(stat.id, current);
+        }
         if (!outbound && Number.isFinite(stat.jitterBufferDelay) && Number.isFinite(stat.jitterBufferEmittedCount)) {
           const previousBuffer = inboundBuffers.get(stat.id);
           if (previousBuffer && stat.jitterBufferEmittedCount > previousBuffer.samples && stat.jitterBufferDelay >= previousBuffer.delay) {
@@ -957,6 +985,14 @@ function startDiagnostics(media) {
           inboundBuffers.set(stat.id, { delay: stat.jitterBufferDelay, samples: stat.jitterBufferEmittedCount });
         }
       }
+      if (!media.reconnecting && rtt > 0 && windowReceived + windowLost > 0) {
+        media.measurement = {at:performance.now(),latencyMs:rtt*1000,packetLossRatio:windowLost/(windowReceived+windowLost)};
+      }
+      const quality = media.room.localParticipant.connectionQuality;
+      if (media.adaptationReady && !media.reconnecting) adjustAudioBitrate(media, quality);
+      const probeSummary = summarizeProbes(probes);
+      const advice = media.reconnecting ? null : mediaAdvice(quality, navigator.onLine, media.measurement);
+      const target = media.reconnecting ? null : mediaBitrate(quality, navigator.onLine, media.measurement);
       const minutes=(performance.now()-started)/60000, mb=(sent+received)/1e6, rate=mb/Math.max(minutes,0.01);
       diagnosticText.textContent=count?[
         "Elapsed: "+(minutes*60).toFixed(0)+" s",
@@ -966,6 +1002,8 @@ function startDiagnostics(media) {
         "Inbound packet loss: "+(packets+loss? (100*loss/(packets+loss)).toFixed(1)+"%":"unavailable"),
         "Jitter: "+(jitter*1000).toFixed(0)+" ms; RTT: "+(rtt?(rtt*1000).toFixed(0)+" ms":"unavailable"),
         "Receive buffer: "+(emittedSamples ? (1000*bufferedSeconds/emittedSamples).toFixed(0)+" ms" : "unavailable"),
+        "NetBridge advice: "+(advice?.quality ?? "checking")+(target ? " · "+target/1000+" kbps audio target" : ""),
+        "Endpoint probe: "+(probeSummary.reachable === null ? "checking" : probeSummary.reachable ? Math.round(probeSummary.latency)+" ms median" : "last request failed"),
         "Reconnect events: "+(media.reconnectCount||0),
         "Excludes protocol overhead, signaling and other app traffic. Not total mobile data."
       ].join("\n"):"Audio statistics unavailable on this browser.";
@@ -1100,11 +1138,10 @@ async function heartbeat(media, call) {
 }
 
 function adjustAudioBitrate(media, quality) {
-  if (media.lastQuality === quality && media.bitrateTimer) return;
+  const maxBitrate = mediaBitrate(quality, navigator.onLine, media.measurement);
+  if (media.pendingBitrate === maxBitrate) return;
   clearTimeout(media.bitrateTimer);
-  media.lastQuality = quality;
-  if (!["poor", "good", "excellent"].includes(quality)) return;
-  const maxBitrate = mediaBitrate(quality, navigator.onLine);
+  media.pendingBitrate = maxBitrate;
   if (maxBitrate === null) return;
   media.bitrateTimer = setTimeout(async () => {
     media.bitrateTimer = null;
@@ -1119,7 +1156,7 @@ function adjustAudioBitrate(media, quality) {
     } catch {
       // The original Opus preset remains active in browsers that reject runtime changes.
     }
-  }, quality === "poor" ? 2000 : 8000);
+  }, maxBitrate < 16000 ? 2000 : 8000);
 }
 
 async function joinMedia(call) {
@@ -1160,14 +1197,17 @@ async function joinMedia(call) {
   room.on(liveKit.RoomEvent.ConnectionQualityChanged, (quality, participant) => {
     if (activeMedia !== media || participant !== room.localParticipant) return;
     const labels = { excellent: "Excellent", good: "Good", poor: "Poor", lost: "Connection lost", unknown: "Checking connection" };
-    const advice = mediaAdvice(quality, navigator.onLine);
+    const advice = mediaAdvice(quality, navigator.onLine, media.measurement);
     textStatus(ui["connection-quality"], (labels[quality] ?? "Checking connection") + (advice?.mode === "low-data" ? " · Low-data mode" : ""));
-    adjustAudioBitrate(media, quality);
+    if (media.adaptationReady && !media.reconnecting) adjustAudioBitrate(media, quality);
   });
   room.on(liveKit.RoomEvent.Reconnecting, () => {
     if (activeMedia === media) {
       clearTimeout(media.bitrateTimer);
       media.bitrateTimer = null;
+      media.pendingBitrate = undefined;
+      media.measurement = undefined;
+      media.reconnecting = true;
       media.reconnectCount=(media.reconnectCount||0)+1;
       textStatus(ui.callStatus, "Network interrupted. Reconnecting…");
       textStatus(ui["connection-quality"], "Reconnecting");
@@ -1175,6 +1215,7 @@ async function joinMedia(call) {
   });
   room.on(liveKit.RoomEvent.Reconnected, () => {
     if (activeMedia === media) {
+      media.reconnecting = false;
       textStatus(ui.callStatus, "Call audio recovered.");
       adjustAudioBitrate(media, room.localParticipant.connectionQuality);
       void heartbeat(media, call).catch(() => {});
@@ -1207,6 +1248,7 @@ async function joinMedia(call) {
     if (activeMedia !== media) return;
     media.heartbeat = setInterval(() => void heartbeat(media, call).catch(() => {}), 30_000);
     callRetries = null;
+    media.adaptationReady = true;
     adjustAudioBitrate(media, room.localParticipant.connectionQuality);
     ui["mute-call"].disabled = false;
     textStatus(ui.callStatus, room.canPlaybackAudio ? "Voice connected." : "Select Enable ringing and audio to hear the call.");
@@ -1809,7 +1851,7 @@ connectivityCheck.addEventListener("click", async () => {
         || result.reason !== "NO_VERIFIED_CONNECTIVITY_EVIDENCE") {
       throw new Error("The connectivity check could not verify your VoiceBridge identity.");
     }
-    textStatus(connectivityStatus, "NetBridge recognized your PCGH number. This simulation needs verified connectivity evidence before assistance can be offered.");
+    textStatus(connectivityStatus, "NetBridge recognized your PCGH number. Your data balance is unknown. Assistance needs verified connectivity evidence.");
   } catch (error) {
     if (profile === owner) textStatus(connectivityStatus, error.message, true);
   } finally {
