@@ -1000,7 +1000,9 @@ function startDiagnostics(media) {
       diagnosticText.textContent=count?[
         "Elapsed: "+(minutes*60).toFixed(0)+" s",
         "Accept response: "+(Number.isFinite(media.setup.accept) ? timing(media.setup.accept) : "not measured on this device"),
-        "Media setup: credentials "+timing(media.setup.credentials)+", room "+timing(media.setup.room)+", microphone "+timing(media.setup.microphone),
+        "Media setup: credentials "+timing(media.setup.credentials)+", room "+timing(media.setup.room)+", signal "+timing(media.setup.signal),
+        "Microphone capture (parallel with room join): "+timing(media.setup.microphone)+", publication "+timing(media.setup.publish),
+        "Remote audio subscribed: "+timing(media.setup.subscribed)+" from local media setup",
         "Remote playback started: "+timing(media.setup.playback)+" from local media setup",
         "Audio RTP payload: "+mb.toFixed(3)+" MB (sent + received)",
         "Average: "+rate.toFixed(3)+" MB/min",
@@ -1026,6 +1028,7 @@ function disconnectMedia() {
   clearInterval(media.diagnosticTimer);
   clearTimeout(media.bitrateTimer);
   media.translation?.close();
+  media.pendingMicrophone?.stop();
   void media.room.disconnect().catch(() => {});
   ui.remoteAudio.replaceChildren();
   ui["caption-list"].replaceChildren();
@@ -1166,7 +1169,7 @@ function adjustAudioBitrate(media, quality) {
 }
 
 async function joinMedia(call) {
-  if (!profile || !liveKit || activeMedia || !navigator.onLine) return;
+  if (!profile || !liveKit || activeMedia || !navigator.onLine || !microphoneAllowed(call.id)) return;
   const retry = callRetries?.id === call.id ? callRetries : { id: call.id, failures: 0, at: 0 };
   if (retry.failures >= 5 || retry.at > Date.now()) return;
   const owner = profile;
@@ -1181,8 +1184,14 @@ async function joinMedia(call) {
   textStatus(ui.callStatus, "Connecting audio…");
   textStatus(ui["connection-quality"], "Checking connection");
 
+  room.on(liveKit.RoomEvent.SignalConnected, () => {
+    if (activeMedia === media && media.roomStarted !== undefined) {
+      media.setup.signal ??= performance.now() - media.roomStarted;
+    }
+  });
   room.on(liveKit.RoomEvent.TrackSubscribed, (track) => {
     if (activeMedia !== media || track.kind !== liveKit.Track.Kind.Audio) return;
+    media.setup.subscribed ??= performance.now() - media.setupStarted;
     if (call.mode === "normal") {
       try {
         const receiver = track.receiver;
@@ -1246,17 +1255,33 @@ async function joinMedia(call) {
     const credentials = await request("/api/direct-media", { id: call.id });
     media.setup.credentials = performance.now() - media.setupStarted;
     if (activeMedia !== media || profile !== owner) return;
-    const roomStarted = performance.now();
-    await room.connect(credentials.url, credentials.token);
-    media.setup.room = performance.now() - roomStarted;
-    if (activeMedia !== media || profile !== owner) {
-      await room.disconnect();
+    if (!microphoneAllowed(call.id)) {
+      disconnectMedia();
       return;
     }
-    const microphoneStarted = performance.now();
-    const publication = await room.localParticipant.setMicrophoneEnabled(true);
-    media.setup.microphone = performance.now() - microphoneStarted;
+    media.roomStarted = performance.now();
+    const joined = room.connect(credentials.url, credentials.token).then(() => {
+      media.setup.room = performance.now() - media.roomStarted;
+    });
+    const microphone = liveKit.createLocalAudioTrack(room.options.audioCaptureDefaults).then(track => {
+      media.setup.microphone = performance.now() - media.roomStarted;
+      if (activeMedia !== media || profile !== owner || !microphoneAllowed(call.id)) {
+        track.stop();
+        return null;
+      }
+      media.pendingMicrophone = track;
+      return track;
+    });
+    const [, track] = await Promise.all([joined, microphone]);
+    if (!track || activeMedia !== media || profile !== owner || !microphoneAllowed(call.id)) {
+      if (activeMedia === media) disconnectMedia();
+      return;
+    }
+    const publishStarted = performance.now();
+    const publication = await room.localParticipant.publishTrack(track, { source: liveKit.Track.Source.Microphone });
+    media.setup.publish = performance.now() - publishStarted;
     if (activeMedia !== media) return;
+    media.pendingMicrophone = null;
     media.publication = publication;
     startDiagnostics(media);
     media.heartbeat = setInterval(() => void heartbeat(media, call).catch(() => {}), 30_000);
