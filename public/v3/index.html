@@ -190,14 +190,31 @@
       </section>
 
       <section id="messagePanel" class="panel detail-panel" aria-labelledby="messages-heading" hidden>
-        <div class="panel-heading"><h2 id="messages-heading">Messages</h2></div>
-        <label>Conversation<select id="conversation-filter"><option value="">All conversations</option></select></label><div id="messageList" class="list"></div>
-        <button id="older-messages" type="button" hidden>Load older messages</button>
-        <form id="messageForm" class="form">
-          <label>Recipient PCGH number<input id="messagePun" type="tel" required maxlength="40"></label>
-          <label>Message<textarea id="messageBody" placeholder="Type a message…" rows="4" required maxlength="2000"></textarea></label>
-          <div class="actions"><button type="submit" class="primary">Send message</button></div>
-        </form>
+        <div class="chat-layout">
+          <aside class="chat-sidebar" aria-labelledby="messages-heading">
+            <h2 id="messages-heading">Messages</h2>
+            <form id="new-chat" class="chat-entry">
+              <label class="visually-hidden" for="messagePun">Recipient PCGH number</label>
+              <input id="messagePun" type="tel" placeholder="PCGH number" required maxlength="40">
+              <button type="submit">New chat</button>
+            </form>
+            <div id="chat-peers" class="chat-peers" aria-label="Conversations"></div>
+          </aside>
+          <p id="chat-placeholder">Select a conversation or start a new chat with a PCGH number.</p>
+          <section id="chat-thread" aria-labelledby="chat-name" hidden>
+            <header class="chat-header">
+              <button id="chat-back" type="button">Back to chats</button>
+              <div><h3 id="chat-name" tabindex="-1"></h3><small id="chat-number"></small></div>
+            </header>
+            <div id="messageList" tabindex="0" aria-label="Message history"></div>
+            <form id="messageForm" class="chat-entry">
+              <label class="visually-hidden" for="messageBody">Message</label>
+              <textarea id="messageBody" placeholder="Type a message…" rows="2" required maxlength="2000"></textarea>
+              <button type="submit" class="primary">Send</button>
+            </form>
+          </section>
+        </div>
+        <button id="older-messages" type="button" hidden>Load older history</button>
         <p id="messageStatus" class="status" role="status"></p>
       </section>
 

@@ -264,7 +264,6 @@ function setSignedOut() {
   ui["display-name"].value = "";
   ui["contact-history"].hidden = true;
   ui["contact-history-list"].replaceChildren();
-  ui["conversation-filter"].replaceChildren(new Option("All conversations",""));
   callingReady = false;
   showAllRecent = false;
   ui["calling-setup"].close();
@@ -281,6 +280,10 @@ function setSignedOut() {
     audioContext = null;
   }
   messageState = createMessageState();
+  ui["new-chat"].reset();
+  ui["new-chat"].querySelector("button").disabled = false;
+  ui.messageForm.querySelector("button").disabled = false;
+  renderMessages();
   ui["message-alert"].hidden = true;
   updateMessageBadge();
   ui.dashboard.hidden = true;
@@ -1405,7 +1408,7 @@ function renderContacts() {
   for (const { name, pun } of contactList.filter(c => !search || c.name.toLowerCase().includes(search) || c.pun.includes(search))) {
     ui["contact-list"].append(listItem(name, pun, [
       button("Dial", () => selectDialNumber(pun)),
-      button("Message", () => { setTabs("Messages"); ui.messagePun.value = pun; ui.messageBody.focus(); }),
+      button("Message", () => { setTabs("Messages"); selectChat(pun); ui.messageBody.focus(); }),
       button("History", () => showContactHistory(pun)),
       button("Edit", () => {
         ui["contact-label"].value = name;
@@ -1589,11 +1592,7 @@ async function openNotification() {
   if (intent.owner !== owner.userId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(intent.id)) return;
   if (intent.kind === "message" && /^[1-9]\d{9}$/.test(intent.pun)) {
     setTabs("Messages");
-    ui.messagePun.value = intent.pun;
-    const filter = ui["conversation-filter"];
-    if (![...filter.options].some(option => option.value === intent.pun)) filter.add(new Option(peerName(intent.pun), intent.pun));
-    filter.value = intent.pun;
-    renderMessages();
+    selectChat(intent.pun);
     void refreshMessages();
     return;
   }
@@ -1642,50 +1641,96 @@ navigator.serviceWorker?.addEventListener("message", event => {
 });
 
 function createMessageState() {
-  return { items: new Map(), nextCursor: null, loaded: false, busy: false, pending: new Map(), unseen: new Set() };
+  return { items: new Map(), nextCursor: null, loaded: false, busy: false, pending: new Map(), unseen: new Set(), peer: null, drafts: new Map() };
 }
 
-ui["conversation-filter"].addEventListener("change",()=>{if(ui["conversation-filter"].value) ui.messagePun.value=ui["conversation-filter"].value;renderMessages();});
+function selectChat(pun) {
+  if (messageState.peer !== pun) {
+    if (messageState.peer) messageState.drafts.set(messageState.peer, ui.messageBody.value);
+    messageState.peer = pun;
+    ui.messageBody.value = messageState.drafts.get(pun) ?? "";
+    textStatus(ui.messageStatus, "");
+  }
+  renderMessages();
+  if (pun) ui["chat-name"].focus();
+  else ui.messagePun.focus();
+}
+
+ui["chat-back"].addEventListener("click", () => selectChat(null));
+ui["new-chat"].addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const current = messageState;
+  const submit = event.currentTarget.querySelector("button");
+  if (!profile || submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const { pun } = await request("/api/identity", { action: "lookup", pun: ui.messagePun.value.trim() });
+    if (messageState !== current) return;
+    ui.messagePun.value = "";
+    selectChat(pun);
+    ui.messageBody.focus();
+  } catch (error) {
+    if (messageState === current) textStatus(ui.messageStatus, error.message, true);
+  } finally {
+    if (messageState === current) submit.disabled = false;
+  }
+});
+
 function renderMessages() {
   const byPeer = new Map();
+  const chosen = messageState.peer;
   const sorted = [...messageState.items.values()].sort((first, second) => Date.parse(second.created_at) - Date.parse(first.created_at));
   for (const item of sorted) {
-    const peer = item.peerPun ?? "";
-    if (!byPeer.has(peer)) byPeer.set(peer, []);
-    byPeer.get(peer).push(item);
+    if (!item.peerPun) continue;
+    if (!byPeer.has(item.peerPun)) byPeer.set(item.peerPun, []);
+    byPeer.get(item.peerPun).push(item);
   }
-  const filter = ui["conversation-filter"], chosen = filter.value;
-  filter.replaceChildren(new Option("All conversations",""));
-  for (const pun of byPeer.keys()) if(pun) filter.add(new Option(peerName(pun),pun));
-  if (chosen && !byPeer.has(chosen)) filter.add(new Option(peerName(chosen), chosen));
-  filter.value = chosen;
-  ui.messageList.replaceChildren();
+  if (chosen && !byPeer.has(chosen)) byPeer.set(chosen, []);
+
+  const peers = ui["chat-peers"];
+  const focused = peers.contains(document.activeElement) ? document.activeElement.dataset.peer : null;
+  peers.replaceChildren();
   for (const [pun, notes] of byPeer) {
-    if (filter.value && filter.value !== pun) continue;
-    const group = document.createElement("section");
-    group.className = "message-group";
-    const heading = document.createElement("h3");
-    heading.textContent = peerName(pun || null);
-    group.append(heading);
-    for (const note of [...notes].reverse()) {
-      const item = listItem(note.direction === "incoming" ? "Received" : "Sent", timeDisplay(note.created_at));
-      item.dataset.direction = note.direction;
-      const body = document.createElement("p");
-      body.dataset.messageBody = "";
-      body.textContent = note.body;
-      item.firstElementChild.append(body);
-      group.append(item);
-    }
-    if (pun) group.append(button("Open chat", () => {
-      filter.value = pun;
-      ui.messagePun.value = pun;
-      renderMessages();
-      ui.messageBody.focus();
-    }));
-    ui.messageList.append(group);
+    const entry = button("", () => selectChat(pun));
+    entry.className = "chat-peer";
+    entry.dataset.peer = pun;
+    if (pun === chosen) entry.setAttribute("aria-current", "true");
+    const name = document.createElement("strong");
+    name.textContent = peerName(pun);
+    const preview = document.createElement("small");
+    const latest = notes[0];
+    preview.textContent = latest ? (latest.direction === "outgoing" ? "You: " : "") + latest.body : "New conversation";
+    entry.append(name, preview);
+    peers.append(entry);
+    if (pun === focused) entry.focus({ preventScroll: true });
   }
+
+  ui.messagePanel.classList.toggle("chat-open", !!chosen);
+  ui["chat-placeholder"].hidden = !!chosen;
+  ui["chat-thread"].hidden = !chosen;
+  ui["chat-name"].textContent = chosen ? peerName(chosen) : "";
+  ui["chat-number"].textContent = chosen && peerName(chosen) !== chosen ? chosen : "";
+  const history = ui.messageList;
+  const changedPeer = history.dataset.peer !== (chosen ?? "");
+  const atBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 32;
+  history.dataset.peer = chosen ?? "";
+  history.replaceChildren();
+  for (const note of [...(byPeer.get(chosen) ?? [])].reverse()) {
+    const item = document.createElement("article");
+    item.className = "chat-bubble";
+    item.dataset.direction = note.direction;
+    const body = document.createElement("p");
+    body.dataset.messageBody = "";
+    body.textContent = note.body;
+    const stamp = document.createElement("time");
+    stamp.dateTime = note.created_at;
+    stamp.textContent = timeDisplay(note.created_at);
+    stamp.setAttribute("aria-label", (note.direction === "incoming" ? "Received " : "Sent ") + stamp.textContent);
+    item.append(body, stamp);
+    history.append(item);
+  }
+  if (changedPeer || atBottom) history.scrollTop = history.scrollHeight;
   ui["older-messages"].hidden = !messageState.nextCursor;
-  textStatus(ui.messageStatus, sorted.length || !messageState.loaded ? "" : "No messages yet.");
 }
 
 async function refreshMessages(older = false) {
@@ -1721,7 +1766,7 @@ async function refreshMessages(older = false) {
 
 async function sendMessage(event) {
   event.preventDefault();
-  if (!profile) return;
+  if (!profile || !messageState.peer) return;
   const submit = ui.messageForm.querySelector("[type=submit]");
   if (submit.disabled) return;
   if (!navigator.onLine) {
@@ -1729,7 +1774,7 @@ async function sendMessage(event) {
     return;
   }
   const current = messageState;
-  const pun = ui.messagePun.value.trim();
+  const pun = current.peer;
   const body = ui.messageBody.value.trim();
   if (!body) {
     textStatus(ui.messageStatus, "Write a message before sending.", true);
@@ -1752,14 +1797,15 @@ async function sendMessage(event) {
     if (messageState !== current) return;
     current.pending.delete(key);
     if (message?.id) current.items.set(message.id, message);
-    if (ui.messageBody.value.trim() === body && ui.messagePun.value.trim() === pun) ui.messageBody.value = "";
+    if (current.peer === pun && ui.messageBody.value.trim() === body) ui.messageBody.value = "";
+    if (current.drafts.get(pun)?.trim() === body) current.drafts.delete(pun);
     renderMessages();
-    textStatus(ui.messageStatus, "Message sent.");
+    if (current.peer === pun) textStatus(ui.messageStatus, "Message sent.");
     void refreshMessages();
   } catch (error) {
     if (messageState === current) textStatus(ui.messageStatus, ["TimeoutError","AbortError","TypeError"].includes(error.name) ? "Connection interrupted. Your draft is preserved; try again." : error.message, true);
   } finally {
-    submit.disabled = false;
+    if (messageState === current) submit.disabled = false;
   }
 }
 
