@@ -28,7 +28,20 @@ required. Keep all live provider credentials and financial transaction paths
 disabled. Use labeled operator-controlled evidence for acceptance.
 
 Render blocked Free PostgreSQL provisioning with HTTP 402 `billing_suspended`.
-The isolated hosted databases, scheduling cadence, multi-session locking,
-connection failure recovery and two-account Preview acceptance remain open.
+Local PostgreSQL 17.12 verification used three independent connections to
+exercise competing claims, expired claims, stale acknowledgments, both orders
+of invite/cancel lock contention, duplicate closes, and a disconnected
+transaction. The authenticated maintenance HTTP endpoint also drained the
+real SQL outbox once and a repeated invocation did no work. The fixture
+recorded one reservation, one release, zero captures and zero VTpass attempts.
+
+To reproduce, start a fresh disposable PostgreSQL cluster on loopback and
+create an empty database named `phase6_fixture_<suffix>`. From the VoiceBridge
+repository, set `PHASE6_LOCAL_DATABASE_URL` and run
+`node scripts/phase6-postgres-check.mjs /path/to/netbridge` with the NetBridge
+checkout at `c0591ce0988e86cb4c2e6ce03f3489e6e994af86`.
+
+The isolated hosted databases, deployed scheduling cadence, network failure
+recovery and two-account Preview acceptance remain open.
 An outage can delay delivery of terminal events. The databases do not share a
 transaction, so a reservation may exist until the close is reconciled.

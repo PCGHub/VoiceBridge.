@@ -57,7 +57,9 @@ export async function reconcileSponsoredCalls({
     let delivered = 0
     for (const entry of entries) {
       try {
-        const { call_id, caller_id, recipient_id, operation, revision } = entry
+        const { call_id, caller_id, recipient_id, operation, revision: rawRevision } = entry
+        const revision = typeof rawRevision === 'string' && /^[1-9]\d{0,15}$/.test(rawRevision)
+          ? Number(rawRevision) : rawRevision
         if (![call_id, caller_id, recipient_id].every(value => typeof value === 'string' && callIdPattern.test(value)) ||
           !['invite', 'cancel'].includes(operation) || !Number.isSafeInteger(revision) || revision < 1) continue
         const result = await query(
