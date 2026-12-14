@@ -61,11 +61,6 @@
     <div id="dashboard" hidden>
     <p id="push-open-status" class="status" role="status" hidden></p>
     <div id="message-alert" role="status" hidden><span id="message-alert-text"></span> <button id="open-message-alert" type="button">Open messages</button></div>
-    <a href="/" class="translation" id="translation-shortcut">
-      <span><strong>Multilingual / Translation</strong><small>Translate calls across languages</small></span>
-      <span class="translation-mark" aria-hidden="true">A↔</span>
-      <span class="translation-arrow" aria-hidden="true"></span>
-    </a>
       <section id="recents-identity" class="identity-strip" aria-labelledby="pun-heading">
         <div>
           <h2 id="pun-heading">Your PCGH number</h2>
@@ -78,17 +73,6 @@
         <p id="identity-status" class="status" role="status" hidden></p>
       </section>
 
-      <section id="multilingual-workspace" class="panel" hidden>
-<h2>Multilingual calling</h2>
-<p>Translation sends microphone audio to Azure Speech. Normal calls remain separate.</p>
-<form id="multilingual-dialer">
-<label>Recipient PCGH number <input id="multilingual-pun" inputmode="numeric" required maxlength="24"></label>
-<button id="multilingual-call" type="submit">Start translated call</button>
-<button id="multilingual-back" type="button">Back to normal calls</button>
-</form>
-<p id="multilingual-status" role="status"></p>
-<a href="/">Open existing translation workspace</a>
-</section>
 <div class="workspace">
         <section id="dial-panel" class="panel dial-panel" aria-labelledby="dial-heading">
           <div class="panel-heading">
@@ -105,12 +89,13 @@
               <button type="button" data-digit="+" aria-label="Plus">+</button><button type="button" data-digit="0">0</button>
               <button type="button" id="backspace" aria-label="Delete last digit">⌫</button>
             </div>
-            <input type="hidden" id="call-mode" value="normal">
             <p class="visually-hidden" id="microphone-notice">Calling or accepting shares microphone audio with the other participant.</p>
             <div class="actions dial-actions">
               <button type="button" id="clear">Clear</button>
               <button type="submit" class="primary" id="check">Call</button>
             </div>
+            <button type="button" id="translated-call" aria-describedby="translation-availability">Translated call</button>
+            <p id="translation-availability" class="status" hidden>Translated calls are unavailable in this deployment.</p>
             <p class="status" role="status" id="status" hidden></p>
           </form>
         </section>
@@ -261,6 +246,30 @@
 
 
     <footer class="foot">Calls require an internet connection. PCGH numbers work inside VoiceBridge. External SMS and third-party verification are not active.</footer>
+    <dialog id="translation-setup" aria-labelledby="translation-setup-heading">
+      <form id="translation-setup-form" class="form">
+        <h2 id="translation-setup-heading">Translated call</h2>
+        <p id="translation-peer"></p>
+        <label>I speak
+          <select id="translation-source">
+            <option value="auto">Detect automatically</option>
+            <option value="en">English</option>
+            <option value="es">Spanish</option>
+          </select>
+        </label>
+        <label>I want to hear
+          <select id="translation-target">
+            <option value="en">English</option>
+            <option value="es">Spanish</option>
+          </select>
+        </label>
+        <p>Continuing allows Azure Speech to process your microphone audio for translation.</p>
+        <div class="actions">
+          <button id="translation-confirm" type="submit" class="primary">Start translated call</button>
+          <button id="translation-cancel" type="button">Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="calling-setup" aria-labelledby="setup-title"><h2 id="setup-title">Set up calling</h2><p>Allow microphone access and sound to make and receive calls.</p><p id="setup-status" role="status"></p><div class="actions"><button id="enableAudio" class="primary" type="button">Enable calling</button><button id="enable-notifications" type="button">Enable notifications (optional)</button><button id="setup-logout" type="button">Sign out</button></div></dialog>
   </main>
 </body>

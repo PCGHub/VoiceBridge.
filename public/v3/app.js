@@ -32,6 +32,7 @@ let callPoll;
 let callPollOwner;
 let callSignalingAvailable = false;
 let callActionBusy = false;
+let pendingTranslatedCall;
 let activeMedia = null;
 let audioContext;
 let ringSeen = new Set();
@@ -250,6 +251,8 @@ function saveContacts() {
 }
 
 function setSignedOut() {
+  pendingTranslatedCall = undefined;
+  ui["translation-setup"].close();
   callSignalingAvailable = false;
   stopRingback(); ringAcknowledged.clear(); ringAckPending.clear();
   diagnosticPanel.hidden=true; diagnosticText.textContent='';
@@ -341,7 +344,6 @@ async function recognizeSession(next) {
     ui["sign-in-panel"].hidden = true;
     ui.dashboard.hidden = false;
     document.body.setAttribute("data-signed-in", "");
-    ui["call-mode"].value = "normal";
     if (!ui["calling-setup"].open) ui["calling-setup"].showModal();
     ui["share-pun"].hidden = typeof navigator.share !== "function";
     void loadPushSettings();
@@ -525,9 +527,9 @@ function callDuration(call) {
 function setTranslationVisibility() {
   const inCall = currentCall();
   const translates = inCall?.mode === "multilingual";
-  ui["translation-settings"].hidden = !(translates || ui["call-mode"].value === "multilingual");
+  ui["translation-settings"].hidden = !translates;
   ui["captions-panel"].hidden = !translates;
-  ui["microphone-notice"].textContent = translates || ui["call-mode"].value === "multilingual"
+  ui["microphone-notice"].textContent = translates
     ? "Multilingual calls also send microphone audio to the translation service."
     : "Calling or accepting shares microphone audio with the other participant.";
 }
@@ -620,6 +622,8 @@ function renderCalls() {
   ui["active-call"].hidden = !live;
   ui["call-panel"].hidden = liveCalls.length === 0;
   ui.check.disabled = !callingReady || callActionBusy || liveCalls.length > 0 || !navigator.onLine || config.directVoice === false;
+  ui["translated-call"].disabled = ui.check.disabled || config.directMultilingual !== true;
+  ui["translation-availability"].hidden = config.directMultilingual === true;
   ui["hang-up"].disabled = callActionBusy;
   if (config.directVoice === false) textStatus(ui.status, "Direct calls are unavailable in this deployment.", true);
 
@@ -628,7 +632,11 @@ function renderCalls() {
     const labels = [];
     let detail;
     if (call.state === "ringing" && incoming) {
-      labels.push(button("Accept", () => void callAction({ id: call.id, action: "accept" }), "primary"));
+      labels.push(button("Accept", () => {
+        const action = { id: call.id, action: "accept" };
+        if (call.mode === "multilingual") openTranslationSetup(action, peerName(call.peerPun));
+        else void callAction(action);
+      }, "primary"));
       labels.push(button("Decline", () => void callAction({ id: call.id, action: "decline" })));
       detail = call.mode === "multilingual"
         ? "Incoming multilingual call. Accepting shares audio with the translation service."
@@ -1836,9 +1844,8 @@ async function refreshVerification() {
 }
 
 function setTabs(tab) {
-  ui["multilingual-workspace"].hidden = true;
   selectedTab = tab;
-  for (const id of ["translation-shortcut", "dial-panel", "recents-identity"]) ui[id].hidden = tab !== "Recents";
+  for (const id of ["dial-panel", "recents-identity"]) ui[id].hidden = tab !== "Recents";
   for (const control of document.querySelectorAll("[data-tab]")) {
     const selected = control.dataset.tab === tab;
     control.setAttribute("aria-pressed", String(selected));
@@ -1891,29 +1898,44 @@ ui.clear.addEventListener("click", () => {
   ui.pun.focus();
   textStatus(ui.status, "");
 });
-ui["translation-shortcut"].addEventListener("click", event => {
-  event.preventDefault();
-  setTabs("Recents");
-  ui["multilingual-workspace"].hidden=false;
-  for(const id of ["translation-shortcut","dial-panel","recents-identity","recent-panel"]) ui[id].hidden=true;
-  ui["multilingual-call"].disabled=config.directMultilingual!==true;
-  textStatus(ui["multilingual-status"],config.directMultilingual===true?"Choose a recipient to start a translated call.":"Direct translation is not enabled yet. The existing translation workspace remains available.");
-  ui["multilingual-pun"].focus();
-});
-ui["multilingual-back"].addEventListener("click",()=>setTabs("Recents"));
-ui["multilingual-dialer"].addEventListener("submit",event=>{
-  event.preventDefault();
-  if(!profile || !callingReady || config.directMultilingual!==true || callActionBusy || !navigator.onLine || calls.some(c=>activeStates.has(c.state))) {
-    textStatus(ui["multilingual-status"],"Translated calling is unavailable or another call is active.",true);return;
+function openTranslationSetup(action, peer) {
+  if (!callingReady) {
+    if (!ui["calling-setup"].open) ui["calling-setup"].showModal();
+    return;
   }
-  if(!window.confirm("Start a translated call? Your microphone audio will be processed by Azure Speech.")) return;
-  void callAction({action:"dial",pun:ui["multilingual-pun"].value,mode:"multilingual"});
+  pendingTranslatedCall = action;
+  ui["translation-peer"].textContent = peer;
+  ui["translation-source"].value = ui["source-language"].value;
+  ui["translation-target"].value = ui["target-language"].value;
+  ui["translation-confirm"].textContent = action.action === "accept"
+    ? "Accept translated call" : "Start translated call";
+  if (!ui["translation-setup"].open) ui["translation-setup"].showModal();
+}
+
+ui["translated-call"].addEventListener("click", () => {
+  if (!ui.pun.reportValidity()) return;
+  const pun = ui.pun.value.trim();
+  openTranslationSetup({ action: "dial", pun, mode: "multilingual" }, peerName(pun));
+});
+ui["translation-cancel"].addEventListener("click", () => ui["translation-setup"].close());
+ui["translation-setup-form"].addEventListener("submit", (event) => {
+  event.preventDefault();
+  const action = pendingTranslatedCall;
+  pendingTranslatedCall = undefined;
+  ui["translation-setup"].close();
+  if (!action || !profile || callActionBusy) return;
+  if (action.action === "accept" && !calls.some(call => call.id === action.id && call.state === "ringing")) {
+    textStatus(ui.callStatus, "This incoming call is no longer available.", true);
+    return;
+  }
+  ui["source-language"].value = ui["translation-source"].value;
+  ui["target-language"].value = ui["translation-target"].value;
+  void callAction(action);
 });
 ui.dialer.addEventListener("submit", (event) => {
   event.preventDefault();
   void callAction({ action: "dial", pun: ui.pun.value, mode: "normal" });
 });
-ui["call-mode"].addEventListener("change", setTranslationVisibility);
 ui["source-language"].addEventListener("change", () => activeMedia?.translation?.update(speechSettings()));
 ui["target-language"].addEventListener("change", () => activeMedia?.translation?.update(speechSettings()));
 ui["playback-mode"].addEventListener("change", () => activeMedia?.translation?.setPlayback(ui["playback-mode"].value));
