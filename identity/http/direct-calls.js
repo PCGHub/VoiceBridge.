@@ -1,4 +1,3 @@
-import { syncSponsoredCall } from '../sponsored-call.mjs'
 import { queuePush } from '../push.mjs'
 import { AuthError, readBearer, verifiedUser } from '../auth.mjs'
 import { readRequest } from '../read-request.mjs'
@@ -18,7 +17,7 @@ const errors = {
 export function createDirectCallsHandler({
   verify = verifiedUser, run = runDirectCall, clean = cleanDirectRooms,
   mediaEnabled = directMediaEnabled, multilingualEnabled = directMultilingualEnabled,
-  notify = queuePush, syncSimulation = syncSponsoredCall,
+  notify = queuePush,
 } = {}) {
   return async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store')
@@ -59,7 +58,6 @@ export function createDirectCallsHandler({
       if (op === 'accept' && result.call?.state !== 'accepted') return send(409, { error: 'This incoming call is no longer available' })
       if (op === 'dial') notify(result.call?.id)
       if (op === 'list') return send(200, { calls: result.calls })
-      await syncSimulation(user.id, op, result.call)
       return send(op === 'dial' ? 201 : 200, { call: result.call, ...(!cleaned && { mediaCleanupPending: true }) })
     } catch (error) {
       if (error instanceof AuthError) return send(error.status, { error: error.message })

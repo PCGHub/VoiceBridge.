@@ -1,3 +1,4 @@
+import { reconcileSponsoredCalls } from './identity/sponsored-call.mjs'
 import messagesHandler from './identity/http/messages.js'
 import verificationHandler from './identity/http/verification.js'
 import { AuthError, readBearer, verifiedUser } from './identity/auth.mjs'
@@ -678,6 +679,7 @@ function createApi({
       await Promise.all([
         sweep(),
         maintainPush(),
+        reconcileSponsoredCalls(),
         process.env.ENABLE_V3_SWEEP === '1' ? sweepDirectCalls() : undefined,
       ])
       sendJson(response, 200, { status: 'ok' })

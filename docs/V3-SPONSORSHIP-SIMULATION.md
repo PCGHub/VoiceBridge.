@@ -1,28 +1,34 @@
 # Phase 6 sponsored connectivity Preview
 
-The VoiceBridge direct-call API owns account verification, permanent PUN routing,
-call states and media. The Preview-only hook sends verified call participants and
-the existing call ID to the NetBridge PostgreSQL adapter. NetBridge owns evidence,
-consent and simulated allocation. Translated calls, heartbeats and ring
-acknowledgments bypass this hook. Adapter failure leaves the call response intact.
+VoiceBridge owns account verification, PUN routing, call state and media.
+NetBridge owns evidence, revocable consent and simulated allocation. The
+isolated VoiceBridge outbox captures ordinary call transitions in the same
+transaction as the call state. Translated calls bypass the outbox.
 
-The hook requires both `VERCEL_ENV=preview` and
-`ENABLE_NETBRIDGE_CALL_SIMULATION=1`. Store the dedicated simulation database
-connection in `NETBRIDGE_CALL_SIMULATION_DATABASE_URL` as a server-only Preview
-secret. The connection uses verified TLS and a `netbridge_voicebridge_preview`
-login granted only the `netbridge_voicebridge_simulation_bridge` role. Apply
-NetBridge's prerequisite migrations and adapter only to the isolated simulation
-database. Leave provider and live transaction paths disabled.
+Apply the staged migrations only in dedicated acceptance databases. Do not
+apply the VoiceBridge outbox to the shared account database or the NetBridge
+ordering migration to NetBridge Dev. The isolated VoiceBridge call database
+must have the existing call schema and authorized mappings for the two test
+accounts. The customer still signs in through VoiceBridge.
 
-Render returned HTTP 402 `billing_suspended` when provisioning the Free
-PostgreSQL instance. Hosted migration and two-account acceptance are pending.
-Use labeled, operator-controlled evidence fixtures for the hosted simulation.
-An unreachable participant cannot establish a zero data balance.
+The existing authenticated maintenance route runs reconciliation only with
+`VERCEL_ENV=preview` and `ENABLE_NETBRIDGE_CALL_SIMULATION=1`. Configure a
+recurring authorized invocation for the dedicated Preview. The reconciler
+claims bounded batches, retries an unacknowledged revision after 30 seconds,
+and never waits in the ordinary call request. A terminal revision supersedes
+an older invitation. Expired invitations become close events. NetBridge
+fences out-of-order sends by issuer and call ID and releases unsettled
+simulated reservations under the same wallet lock as the settlement worker.
+A capture completed before a close arrives remains historical simulation data.
 
-Verify same-ID replay, consent and evidence gates, plain and translated calls,
-worker settlement and reconciliation, and reachability independent of simulated
-delivery. In particular, exercise terminal call events that race invitation
-creation, and failures between the VoiceBridge and NetBridge writes. The current
-hook is best effort and does not persist events for retry. NetBridge invitation
-expiry bounds stale reservations, but does not guarantee cross-system ordering.
-Resolve or explicitly bound these cases before enabling hosted acceptance.
+Store `NETBRIDGE_CALL_SIMULATION_DATABASE_URL` as a server-only Preview secret.
+Use the isolated `netbridge_voicebridge_preview` login with only the
+`netbridge_voicebridge_simulation_bridge` role. TLS certificate verification is
+required. Keep all live provider credentials and financial transaction paths
+disabled. Use labeled operator-controlled evidence for acceptance.
+
+Render blocked Free PostgreSQL provisioning with HTTP 402 `billing_suspended`.
+The isolated hosted databases, scheduling cadence, multi-session locking,
+connection failure recovery and two-account Preview acceptance remain open.
+An outage can delay delivery of terminal events. The databases do not share a
+transaction, so a reservation may exist until the close is reconciled.

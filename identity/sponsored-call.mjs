@@ -1,7 +1,6 @@
-import { supabaseOrigin } from './auth.mjs'
+import { supabaseOrigin, supabaseServiceHeaders } from './auth.mjs'
 import { callIdPattern } from './direct-call-service.mjs'
 
-const closeStates = { accept: 'accepted', decline: 'declined', cancel: 'cancelled', end: 'ended' }
 let pool
 
 async function queryAdapter(sql, values, connectionString) {
@@ -25,34 +24,59 @@ async function queryAdapter(sql, values, connectionString) {
   return pool.query(sql, values)
 }
 
-export async function syncSponsoredCall(actor, operation, call, {
+async function outboxRpc(base, key, method, args = {}) {
+  const response = await fetch(new URL('/rest/v1/rpc/' + method, base), {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1500),
+    headers: { ...supabaseServiceHeaders(key), 'Content-Type': 'application/json' },
+    body: JSON.stringify(args),
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error('NetBridge outbox RPC unavailable')
+  }
+  return method === 'v3_claim_sponsorship' ? response.json() : response.body?.cancel()
+}
+
+export async function reconcileSponsoredCalls({
   env = process.env,
   query = queryAdapter,
+  rpc = outboxRpc,
 } = {}) {
-  if (env.VERCEL_ENV !== 'preview' || env.ENABLE_NETBRIDGE_CALL_SIMULATION !== '1') return
-  if (call?.mode !== 'normal' || ![call.id, call.caller_id, call.recipient_id].every(
-    value => typeof value === 'string' && callIdPattern.test(value),
-  ) || call.caller_id === call.recipient_id || ![call.caller_id, call.recipient_id].includes(actor)) return
-
-  const inviting = operation === 'dial' && actor === call.caller_id && call.state === 'ringing'
-  const closing = Object.hasOwn(closeStates, operation) && closeStates[operation] === call.state
-  if (!inviting && !closing) return
-  if (operation === 'cancel' && actor !== call.caller_id) return
-  if (['accept', 'decline'].includes(operation) && actor !== call.recipient_id) return
-
+  if (env.VERCEL_ENV !== 'preview' || env.ENABLE_NETBRIDGE_CALL_SIMULATION !== '1') return 0
   try {
     const database = new URL(env.NETBRIDGE_CALL_SIMULATION_DATABASE_URL)
     if (!['postgres:', 'postgresql:'].includes(database.protocol) ||
       database.username !== 'netbridge_voicebridge_preview' || !database.password ||
-      !database.hostname || database.pathname.length < 2) return
-    const issuer = env.SUPABASE_AUTH_ISSUER || new URL('/auth/v1', supabaseOrigin(env.SUPABASE_URL)).href
-    await query(
-      'select public.netbridge_apply_voicebridge_simulated_call($1,$2,$3,$4,$5)',
-      [issuer, call.caller_id, call.recipient_id, call.id, inviting ? 'invite' : 'cancel'],
-      database.href,
-    )
+      !database.hostname || database.pathname.length < 2) return 0
+    const base = supabaseOrigin(env.SUPABASE_URL)
+    const issuer = env.SUPABASE_AUTH_ISSUER || new URL('/auth/v1', base).href
+    const call = (method, args) => rpc(base, env.SUPABASE_SERVICE_ROLE_KEY, method, args)
+    const entries = await call('v3_claim_sponsorship')
+    if (!Array.isArray(entries) || entries.length > 8) throw new Error('Invalid outbox batch')
+
+    let delivered = 0
+    for (const entry of entries) {
+      try {
+        const { call_id, caller_id, recipient_id, operation, revision } = entry
+        if (![call_id, caller_id, recipient_id].every(value => typeof value === 'string' && callIdPattern.test(value)) ||
+          !['invite', 'cancel'].includes(operation) || !Number.isSafeInteger(revision) || revision < 1) continue
+        const result = await query(
+          'select public.netbridge_apply_voicebridge_simulated_call($1,$2,$3,$4,$5) as outcome',
+          [issuer, caller_id, recipient_id, call_id, operation], database.href,
+        )
+        const outcome = result.rows?.[0]?.outcome
+        // Policy rejection is final for this immutable call event. Other
+        // outcomes and any transport error leave the event available for retry.
+        if (!['OK', 'CLOSED', 'DENIED', 'PAUSED', 'RATE_LIMIT', 'ALREADY_RINGING', 'IDEMPOTENCY_CONFLICT'].includes(outcome)) continue
+        await call('v3_ack_sponsorship', { event_call: call_id, event_revision: revision })
+        delivered++
+      } catch {
+        console.warn('NetBridge sponsorship event will retry')
+      }
+    }
+    return delivered
   } catch {
-    // The VoiceBridge state and response remain authoritative during a simulator outage.
-    console.warn('NetBridge call simulation unavailable')
+    console.warn('NetBridge sponsorship reconciliation unavailable')
+    return 0
   }
 }
