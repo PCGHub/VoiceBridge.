@@ -1,3 +1,4 @@
+import { recordSecurityEvent } from './identity/security-events.mjs'
 import messagesHandler from './identity/http/messages.js'
 import verificationHandler from './identity/http/verification.js'
 import { AuthError, readBearer, verifiedUser } from './identity/auth.mjs'
@@ -680,8 +681,10 @@ function createApi({
         maintainPush(),
         process.env.ENABLE_V3_SWEEP === '1' ? sweepDirectCalls() : undefined,
       ])
+      recordSecurityEvent('maintenance.completed')
       sendJson(response, 200, { status: 'ok' })
     } catch (error) {
+      if (!(error instanceof HttpError) || error.status >= 500) recordSecurityEvent('maintenance.failed')
       respondToError(response, error)
     }
   }

@@ -1,3 +1,4 @@
+import { recordSecurityEvent } from '../security-events.mjs'
 import { queuePush } from '../push.mjs'
 import { AuthError, readBearer, verifiedUser } from '../auth.mjs'
 import { readRequest } from '../read-request.mjs'
@@ -46,16 +47,20 @@ export default async function handler(req, res) {
     }
     const result = await runDirectCall(user.id, op, args)
     const cleaned = await cleanDirectRooms(result.cleanup)
+    if (!cleaned) recordSecurityEvent('media.cleanup_pending')
     if (result.code !== 'ok') {
+      if (result.code === 'rate') recordSecurityEvent('call.rate_limited')
       const [status, error] = errors[result.code] ?? [503, 'Call service unavailable']
       return send(status, { error })
     }
     if (op === 'accept' && result.call?.state !== 'accepted') return send(409, { error: 'This incoming call is no longer available' })
+    if (op === 'end') recordSecurityEvent('call.ended')
     if (op === 'dial') queuePush(result.call?.id)
     if (op === 'list') return send(200, { calls: result.calls })
     return send(op === 'dial' ? 201 : 200, { call: result.call, ...(!cleaned && { mediaCleanupPending: true }) })
   } catch (error) {
     if (error instanceof AuthError) return send(error.status, { error: error.message })
+    recordSecurityEvent('call.storage_unavailable')
     return send(503, { error: 'Call service unavailable' })
   }
 }

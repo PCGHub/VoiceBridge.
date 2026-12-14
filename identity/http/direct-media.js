@@ -1,3 +1,4 @@
+import { recordSecurityEvent } from '../security-events.mjs'
 import { AccessToken, TrackSource } from 'livekit-server-sdk'
 import { AuthError, readBearer, verifiedUser } from '../auth.mjs'
 import { readRequest } from '../read-request.mjs'
@@ -18,7 +19,8 @@ export default async function handler(req, res) {
 
     const state = await runDirectCall(user.id, 'media', { id: input.id })
     if (state.code !== 'ok') {
-      await cleanDirectRooms(state.cleanup)
+      if (!(await cleanDirectRooms(state.cleanup))) recordSecurityEvent('media.cleanup_pending')
+      recordSecurityEvent('media.access_denied')
       return send(403, { error: 'Call not accepted' })
     }
     const { url, apiKey, secret, client } = directProvider()
@@ -37,12 +39,14 @@ export default async function handler(req, res) {
     const token = await access.toJwt()
     const confirm = await runDirectCall(user.id, 'media', { id: input.id })
     if (confirm.code !== 'ok') {
-      await cleanDirectRooms([input.id], { provider: client })
+      if (!(await cleanDirectRooms([input.id], { provider: client }))) recordSecurityEvent('media.cleanup_pending')
+      recordSecurityEvent('media.access_denied')
       return send(403, { error: 'Call ended' })
     }
     return send(200, { url, token })
   } catch (error) {
     if (error instanceof AuthError) return send(error.status, { error: error.message })
+    recordSecurityEvent('media.unavailable')
     return send(503, { error: 'Media unavailable' })
   }
 }
