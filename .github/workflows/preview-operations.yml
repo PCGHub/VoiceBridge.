@@ -1,0 +1,27 @@
+name: VoiceBridge Preview operations
+
+on:
+  push:
+    branches: [review/phase7-preview-operations]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voicebridge-preview-operations
+  cancel-in-progress: false
+
+jobs:
+  maintenance-and-alert:
+    if: github.ref == 'refs/heads/review/phase7-preview-operations'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Invoke Preview maintenance and send administrative result
+        env:
+          VOICEBRIDGE_PREVIEW_CRON_SECRET: ${{ secrets.VOICEBRIDGE_PREVIEW_CRON_SECRET }}
+          VOICEBRIDGE_ADMIN_SMTP_PASSWORD: ${{ secrets.VOICEBRIDGE_ADMIN_SMTP_PASSWORD }}
+        run: python3 scripts/preview-operations.py
