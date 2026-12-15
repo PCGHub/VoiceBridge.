@@ -31,7 +31,7 @@ small { font-size: 12px; }
 
 .topbar { min-height: 68px; padding: 10px max(22px, calc((100vw - 1110px) / 2)); border-bottom: 1px solid #243b60; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .brand { color: inherit; text-decoration: none; display: inline-flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 750; letter-spacing: -.055em; border-radius: 10px; }
-.brand small { color: var(--muted); font: 600 10px/1 ui-monospace, monospace; letter-spacing: .09em; margin-left: 9px; }
+.brand small { display: block; margin-top: 3px; color: var(--muted); font: 600 11px/1.2 system-ui, sans-serif; letter-spacing: 0; }
 .brand-mark { width: 35px; height: 35px; display: grid; grid-auto-flow: column; align-items: center; justify-content: center; gap: 2px; background: var(--accent); border-radius: 11px; }
 .brand-mark i { display: block; width: 2px; height: 6px; background: #223b1b; border-radius: 3px; }
 .brand-mark i:nth-child(2n) { height: 11px; }
@@ -146,7 +146,6 @@ button.danger:hover:not(:disabled) { background: #56332a; }
 
 @media (max-width: 330px) {
   .brand { font-size: 17px; }
-  .brand small { display: none; }
   .field-pair { grid-template-columns: minmax(0, 1fr); }
 }
 

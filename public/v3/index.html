@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b1630">
-  <title>PCGH VoiceBridge</title>
+  <title>VoiceBridge powered by NetBridge</title>
   <link rel="manifest" href="/v3/manifest.webmanifest">
   <link rel="icon" href="/v3/icon.svg" type="image/svg+xml">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -15,9 +15,9 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/v3/" aria-label="PCGH VoiceBridge dashboard">
+    <a class="brand" href="/v3/" aria-label="VoiceBridge powered by NetBridge dashboard">
       <img class="brand-mark" src="/v3/icon.svg" alt="" width="35" height="35">
-      <span>Voice<span class="accent">Bridge</span><small>PCGH</small></span>
+      <span>Voice<span class="accent">Bridge</span><small>powered by NetBridge</small></span>
     </a>
     <div class="topbar-right">
       <span class="preview">PREVIEW ONLY</span>
@@ -207,7 +207,8 @@
         <div class="panel-heading"><h2 id="identity-heading">Identity</h2><p>Your PCGH number identifies your account inside VoiceBridge.</p></div>
         <div class="profile-avatar" id="profile-avatar">PCGH</div><div class="form"><label>Display name<input id="display-name" maxlength="60"></label><label>Personal photo<input id="profile-photo" type="file" accept="image/png,image/jpeg,image/webp"></label><button id="remove-photo" type="button">Remove photo</button></div>
         <dl class="profile"><div><dt>Email</dt><dd id="profile-email"></dd></div><div><dt>PCGH number</dt><dd id="profile-pun"></dd></div></dl>
-        <button id="check-connectivity" type="button">Check NetBridge assistance</button>
+        <p id="assistance-disclosure">NetBridge checks your PCGH number for simulated assistance using your VoiceBridge account. This check makes no purchase, adds no mobile data, and costs you nothing.</p>
+        <button id="check-connectivity" type="button" aria-describedby="assistance-disclosure">Check NetBridge assistance</button>
         <p id="connectivity-check-status" role="status"></p>
         <details>
           <summary>Simulation record lookup</summary>

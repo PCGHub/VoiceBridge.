@@ -1,6 +1,6 @@
 {
   "id": "/v3/",
-  "name": "PCGH VoiceBridge",
+  "name": "VoiceBridge powered by NetBridge",
   "short_name": "VoiceBridge",
   "start_url": "/v3/",
   "scope": "/v3/",
