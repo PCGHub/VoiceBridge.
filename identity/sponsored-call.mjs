@@ -48,7 +48,7 @@ export async function reconcileSponsoredCalls({
   try {
     const database = new URL(env.NETBRIDGE_CALL_SIMULATION_DATABASE_URL)
     if (!['postgres:', 'postgresql:'].includes(database.protocol) ||
-      database.username !== 'netbridge_voicebridge_preview' || !database.password ||
+      !['netbridge_voicebridge_preview', 'netbridge_voicebridge_acceptance_runtime'].includes(database.username) || !database.password ||
       !database.hostname || !/^\/phase6_[a-z0-9_]+$/.test(database.pathname)) return 0
     const base = supabaseOrigin(env.SUPABASE_URL)
     // Never claim an outbox using inherited/shared Preview identity settings.

@@ -22,8 +22,11 @@ simulated reservations under the same wallet lock as the settlement worker.
 A capture completed before a close arrives remains historical simulation data.
 
 Store `NETBRIDGE_CALL_SIMULATION_DATABASE_URL` as a server-only Preview secret.
-Use the isolated `netbridge_voicebridge_preview` login with only the
-`netbridge_voicebridge_simulation_bridge` role. TLS certificate verification is
+Use the isolated `netbridge_voicebridge_preview` login for local fixtures, or
+the managed `netbridge_voicebridge_acceptance_runtime` login for hosted Neon
+acceptance. The latter has only the bridge role for application access and
+an empty, read-only login scope; verify no table privileges or admin membership.
+Never use the database owner. TLS certificate verification is
 required. Keep all live provider credentials and financial transaction paths
 disabled. Use labeled operator-controlled evidence for acceptance.
 

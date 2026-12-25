@@ -112,6 +112,7 @@ test('simulation fails closed for shared origins, unscoped databases and non-pre
     { NETBRIDGE_CALL_SIMULATION_ACCEPTANCE_SUPABASE_URL: undefined },
     { NETBRIDGE_CALL_SIMULATION_DATABASE_URL: 'postgres://netbridge_voicebridge_preview:fixture@db.example/neondb' },
     { NETBRIDGE_CALL_SIMULATION_DATABASE_URL: 'postgres://admin:fixture@db.example/phase6_acceptance' },
+    { NETBRIDGE_CALL_SIMULATION_DATABASE_URL: 'postgres://netbridge_voicebridge_acceptance_runtime_extra:fixture@db.example/phase6_acceptance' },
     { ENABLE_NETBRIDGE_CALL_SIMULATION: '0' },
     { VERCEL_ENV: 'production' },
   ]
@@ -121,4 +122,19 @@ test('simulation fails closed for shared origins, unscoped databases and non-pre
     assert.equal(await reconcileSponsoredCalls({ env: { ...env, ...variant }, query: fail, rpc: fail }), 0)
     assert.equal(attempts, 0)
   }
+})
+
+
+test('hosted acceptance runtime is an explicitly scoped bridge login', async () => {
+  const scoped = { ...env, NETBRIDGE_CALL_SIMULATION_DATABASE_URL: 'postgres://netbridge_voicebridge_acceptance_runtime:fixture@db.example/phase6_acceptance' }
+  let queried = 0
+  const rpc = async (_base, _key, method) => method === 'v3_claim_sponsorship'
+    ? [{ call_id: id, caller_id: caller, recipient_id: recipient, operation: 'cancel', revision: 2 }] : undefined
+  const query = async (_sql, _args, url) => {
+    assert.equal(new URL(url).username, 'netbridge_voicebridge_acceptance_runtime')
+    queried++
+    return { rows: [{ outcome: 'OK' }] }
+  }
+  assert.equal(await reconcileSponsoredCalls({ env: scoped, rpc, query }), 1)
+  assert.equal(queried, 1)
 })
