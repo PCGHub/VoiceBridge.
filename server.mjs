@@ -1,4 +1,5 @@
 import { recordSecurityEvent } from './identity/security-events.mjs'
+import { reconcileSponsoredCalls } from './identity/sponsored-call.mjs'
 import messagesHandler from './identity/http/messages.js'
 import verificationHandler from './identity/http/verification.js'
 import { AuthError, readBearer, verifiedUser } from './identity/auth.mjs'
@@ -300,6 +301,7 @@ function createApi({
   speechTokenSecret = process.env.SPEECH_TOKEN_SECRET,
   strictAdmission = process.env.LIVEKIT_STRICT_ADMISSION === '1',
   cronSecret = process.env.CRON_SECRET,
+  reconcileSponsorship = reconcileSponsoredCalls,
   legacyTextTranslation = process.env.ENABLE_LEGACY_TEXT_TRANSLATION === '1',
 } = {}) {
   const translatorOrigin = new URL(translator)
@@ -679,6 +681,7 @@ function createApi({
       await Promise.all([
         sweep(),
         maintainPush(),
+        reconcileSponsorship(),
         process.env.ENABLE_V3_SWEEP === '1' ? sweepDirectCalls() : undefined,
       ])
       recordSecurityEvent('maintenance.completed')

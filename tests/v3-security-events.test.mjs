@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createVoiceBridge } from '../server.mjs'
 import { recordSecurityEvent } from '../identity/security-events.mjs'
+import { createDirectCallsHandler } from '../identity/http/direct-calls.js'
+import { PassThrough } from 'node:stream'
 
 test('security events serialize only allowlisted names and severity', t => {
   const info = t.mock.method(console, 'info', () => {})
@@ -37,4 +39,22 @@ test('maintenance emits a redacted completion event only after authorization', a
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
   }
+})
+
+
+test('injectable call handler preserves redacted Phase 7 rate-limit and cleanup events', async t => {
+  const info = t.mock.method(console, 'info', () => {})
+  const error = t.mock.method(console, 'error', () => {})
+  const handler = createDirectCallsHandler({
+    verify: async () => ({ id: 'sensitive-actor' }), mediaEnabled: () => true,
+    run: async () => ({ code: 'rate', cleanup: ['sensitive-room'] }),
+    clean: async () => false, notify: () => {},
+  })
+  const req = new PassThrough(); req.method = 'POST'; req.headers = { authorization: 'Bearer secret' }
+  req.end(JSON.stringify({ action: 'dial', pun: '1234567890' }))
+  const res = { setHeader() {}, end() {} }
+  await handler(req, res)
+  assert.equal(res.statusCode, 429)
+  assert.deepEqual(info.mock.calls.map(x => JSON.parse(x.arguments[0])), [{ component: 'voicebridge', event: 'call.rate_limited', severity: 'info' }])
+  assert.deepEqual(error.mock.calls.map(x => JSON.parse(x.arguments[0])), [{ component: 'voicebridge', event: 'media.cleanup_pending', severity: 'error' }])
 })
