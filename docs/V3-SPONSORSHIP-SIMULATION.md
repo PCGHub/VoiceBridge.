@@ -68,3 +68,27 @@ window rather than an always-on scheduler. A separate isolated Supabase call
 schema/RPC and accepted test-account mapping are still required. Hosted direct
 TLS, cold-start/recovery, two-device tests and zero live financial operations
 are all separate exit checks; do not claim Phase 6 complete from SQL alone.
+
+### Fresh isolated VoiceBridge call-side bootstrap
+
+Some historical V3 tables were applied outside the original migration stream.
+The acceptance-only renderer `scripts/render-phase6-voicebridge-bootstrap.py`
+adds the committed identity and message base SQL plus the schema-only contact
+and profile baseline, then applies the nine committed migrations and the staged
+outbox. It refuses a database with existing VoiceBridge schemas/tables or any
+Auth users and requires native Supabase Auth schema. Use it **only** after
+verifying a new, dedicated acceptance project ID; never run it on the shared
+identity database. Do not copy real users, PUNs, contacts, or messages.
+
+```sh
+python3 scripts/render-phase6-voicebridge-bootstrap.py > /tmp/phase6-voicebridge.sql
+# Apply only to a new isolated Supabase project, with migration history recorded.
+```
+
+The renderer and existing outbox fixture passed in a disposable PostgreSQL
+19.0/PGlite test with modeled Supabase Auth roles/tables: 17/17 app tables use
+RLS and the reapply guard rejects a non-empty database. This validates the
+fresh SQL sequence, not native Supabase sign-in or hosted API/LiveKit behavior.
+Verify actual Auth sessions, scoped grants, and outbox RPCs in the isolated
+project before any acceptance configuration is enabled. Avatar storage and
+external providers are outside the Phase 6 simulation setup.
