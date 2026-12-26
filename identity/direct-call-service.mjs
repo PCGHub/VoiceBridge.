@@ -27,16 +27,26 @@ export async function runDirectCall(actor, op, args = {}, {
   return response.json()
 }
 
-export function directProvider() {
-  const { LIVEKIT_URL: url, LIVEKIT_API_KEY: apiKey, LIVEKIT_API_SECRET: secret } = process.env
-  if (!url || !apiKey || !secret) throw new Error('Direct media unavailable')
+function directMediaOrigin(url) {
   const endpoint = new URL(url)
   const local = ['127.0.0.1','localhost','[::1]'].includes(endpoint.hostname) && process.env.VERCEL !== '1'
   if (endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash
     || (!['wss:', 'https:'].includes(endpoint.protocol) && !(local && ['ws:', 'http:'].includes(endpoint.protocol)))) {
     throw new Error('Invalid LiveKit endpoint')
   }
-  const ws = endpoint.origin.replace(/^http/, 'ws')
+  return endpoint.origin.replace(/^http/, 'ws')
+}
+
+// This is only an origin, never a room name, token, key or authorization.
+export function publicDirectMediaEndpoint() {
+  if (!directMediaEnabled()) return null
+  try { return directMediaOrigin(process.env.LIVEKIT_URL) } catch { return null }
+}
+
+export function directProvider() {
+  const { LIVEKIT_URL: url, LIVEKIT_API_KEY: apiKey, LIVEKIT_API_SECRET: secret } = process.env
+  if (!url || !apiKey || !secret) throw new Error('Direct media unavailable')
+  const ws = directMediaOrigin(url)
   return { url: ws, apiKey, secret, client: new RoomServiceClient(ws.replace(/^ws/, 'http'), apiKey, secret, { requestTimeout: 5 }) }
 }
 

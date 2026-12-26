@@ -1,6 +1,7 @@
 import { inboundPacketDelta, mediaAdvice, mediaBitrate, summarizeProbes } from "./netbridge-connectivity.js";
 import { accountCallback, accountRedirect, clearAccountCallback, loadAuth } from "./auth.js";
 import { closeStaleCalls, deviceOwner, pushDefaults, pushSupported, removeDevice, saveDevice } from "./push.js";
+import { createMediaWarmup } from "./media-warmup.js";
 
 const ui = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((element) => [element.id, element]),
@@ -41,6 +42,12 @@ let callRetries;
 let currentlyConsented = new Set();
 let messageState = createMessageState();
 let verificationPoll;
+const mediaWarmup = createMediaWarmup();
+function warmVoiceConnection() {
+  if (profile && callingReady && navigator.onLine && !document.hidden && !activeMedia && config?.directVoice === true) {
+    mediaWarmup.start(config.mediaWarmupUrl);
+  }
+}
 
 function textStatus(element, message, error = false) {
   element.textContent = message;
@@ -268,6 +275,7 @@ function setSignedOut() {
   ui["contact-history"].hidden = true;
   ui["contact-history-list"].replaceChildren();
   callingReady = false;
+  mediaWarmup.reset();
   showAllRecent = false;
   ui["calling-setup"].close();
   calls = [];
@@ -665,6 +673,7 @@ function renderCalls() {
     item.toggleAttribute("data-incoming", incoming && call.state === "ringing");
     ui.callList.append(item);
     if (incoming && call.state === "ringing" && Date.parse(call.expires_at) > Date.now()) {
+      if (call.mode === "normal") warmVoiceConnection();
       ring(call);
       acknowledgeRing(call);
     }
@@ -714,7 +723,10 @@ async function callAction(body) {
     return;
   }
   const owner = profile;
-  if (["dial", "accept"].includes(body.action)) void enableAudio({ quiet: true });
+  if (["dial", "accept"].includes(body.action)) {
+    void enableAudio({ quiet: true });
+    if (body.action === "dial" ? body.mode === "normal" : calls.some(call => call.id === body.id && call.mode === "normal")) warmVoiceConnection();
+  }
   callActionRevision += 1;
   callActionBusy = true;
   renderCalls();
@@ -1012,6 +1024,9 @@ function startDiagnostics(media) {
         "Elapsed: "+(minutes*60).toFixed(0)+" s",
         "Accept response: "+(Number.isFinite(media.setup.accept) ? timing(media.setup.accept) : "not measured on this device"),
         "Media setup: credentials "+timing(media.setup.credentials)+", room "+timing(media.setup.room)+", signal "+timing(media.setup.signal),
+        ...(media.setup.warmup ? ["Media origin warmup: "+media.setup.warmup.status+", age "+timing(media.setup.warmup.age)] : ["Media origin warmup: not attempted recently"]),
+        ...(media.setup.credentialTiming ? ["Credential server: auth "+timing(media.setup.credentialTiming.auth)+", admission "+timing(media.setup.credentialTiming.admission)+", room "+timing(media.setup.credentialTiming.room)+", signing "+timing(media.setup.credentialTiming.sign)+", recheck "+timing(media.setup.credentialTiming.confirm)] : []),
+        "Room after signaling: "+timing(Number.isFinite(media.setup.room) && Number.isFinite(media.setup.signal) ? Math.max(0, media.setup.room-media.setup.signal) : undefined),
         "Microphone capture (parallel with room join): "+timing(media.setup.microphone)+", publication "+timing(media.setup.publish),
         "Remote audio subscribed: "+timing(media.setup.subscribed)+" from local media setup",
         "Remote playback started: "+timing(media.setup.playback)+" from local media setup",
@@ -1189,7 +1204,7 @@ async function joinMedia(call) {
     audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     publishDefaults: { audioPreset: { maxBitrate: 16000 }, dtx: true, red: false },
   });
-  const media = { id: call.id, room, captions: new Map(), originalAudio: true, muted: false, setupStarted: performance.now(), setup: {accept: call.localAcceptMs} };
+  const media = { id: call.id, room, captions: new Map(), originalAudio: true, muted: false, setupStarted: performance.now(), setup: {accept: call.localAcceptMs, warmup: call.mode === "normal" ? mediaWarmup.snapshot(config.mediaWarmupUrl) : null} };
   activeMedia = media;
   ui["mute-call"].disabled = true;
   textStatus(ui.callStatus, "Connecting audio…");
@@ -1265,6 +1280,7 @@ async function joinMedia(call) {
     // The first periodic renewal is sufficient, so joining needs no separate heartbeat request.
     const credentials = await request("/api/direct-media", { id: call.id });
     media.setup.credentials = performance.now() - media.setupStarted;
+    media.setup.credentialTiming = credentials.timing;
     if (activeMedia !== media || profile !== owner) return;
     if (!microphoneAllowed(call.id)) {
       disconnectMedia();
@@ -1390,6 +1406,7 @@ function selectDialNumber(pun) {
   setTabs("Recents");
   ui.pun.value = pun;
   ui.pun.focus();
+  warmVoiceConnection();
   ui.pun.scrollIntoView({ block: "center" });
 }
 
@@ -2015,6 +2032,7 @@ ui.enableAudio.addEventListener("click", async () => {
       return;
     }
     callingReady = true;
+    warmVoiceConnection();
     textStatus(ui["setup-status"], "");
     ui["calling-setup"].close();
     callListSignature = undefined;
@@ -2047,6 +2065,7 @@ window.addEventListener("online", () => {
   void refreshMessages();
 });
 window.addEventListener("offline", () => {
+  mediaWarmup.reset();
   callSignalingAvailable = false;
   updateNetwork();
   callListSignature = undefined;
@@ -2060,7 +2079,7 @@ document.addEventListener("visibilitychange", () => {
     void refreshVerification();
   }
 });
-window.addEventListener("pagehide", ()=>{stopRingback();disconnectMedia();});
+window.addEventListener("pagehide", ()=>{mediaWarmup.reset();stopRingback();disconnectMedia();});
 
 setInterval(() => {
   if (document.hidden) return;

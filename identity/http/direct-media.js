@@ -11,13 +11,18 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return send(405, { error: 'Use POST' })
 
   try {
+    const timing = {}
+    let started = performance.now()
     const user = await verifiedUser(readBearer(req))
+    timing.auth = Math.round(performance.now() - started)
     if (!directMediaEnabled()) return send(503, { error: 'Hosted media admission has not been verified' })
     let input
     try { input = await readRequest(req) } catch { return send(400, { error: 'Invalid request' }) }
     if (typeof input.id !== 'string' || !callIdPattern.test(input.id)) return send(400, { error: 'Invalid call' })
 
+    started = performance.now()
     const state = await runDirectCall(user.id, 'media', { id: input.id })
+    timing.admission = Math.round(performance.now() - started)
     if (state.code !== 'ok') {
       if (!(await cleanDirectRooms(state.cleanup))) recordSecurityEvent('media.cleanup_pending')
       recordSecurityEvent('media.access_denied')
@@ -25,11 +30,14 @@ export default async function handler(req, res) {
     }
     const { url, apiKey, secret, client } = directProvider()
     const name = directRoomName(input.id)
+    started = performance.now()
     const room = await client.createRoom({ name, maxParticipants: 2, emptyTimeout: 120, departureTimeout: 120 })
+    timing.room = Math.round(performance.now() - started)
     if (room.maxParticipants !== 2) return send(503, { error: 'Media capacity cannot be guaranteed' })
 
     // Sign before the final authoritative state check. A concurrent termination
     // can then revoke this credential even if the HTTP response arrives late.
+    started = performance.now()
     const access = new AccessToken(apiKey, secret, { identity: user.id, ttl: '45s' })
     access.addGrant({
       roomJoin: true, room: name, canPublish: true, canSubscribe: true,
@@ -37,13 +45,16 @@ export default async function handler(req, res) {
       canPublishSources: [TrackSource.MICROPHONE],
     })
     const token = await access.toJwt()
+    timing.sign = Math.round(performance.now() - started)
+    started = performance.now()
     const confirm = await runDirectCall(user.id, 'media', { id: input.id })
+    timing.confirm = Math.round(performance.now() - started)
     if (confirm.code !== 'ok') {
       if (!(await cleanDirectRooms([input.id], { provider: client }))) recordSecurityEvent('media.cleanup_pending')
       recordSecurityEvent('media.access_denied')
       return send(403, { error: 'Call ended' })
     }
-    return send(200, { url, token })
+    return send(200, { url, token, timing })
   } catch (error) {
     if (error instanceof AuthError) return send(error.status, { error: error.message })
     recordSecurityEvent('media.unavailable')
