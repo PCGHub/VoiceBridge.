@@ -1050,6 +1050,7 @@ function disconnectMedia() {
   const media = activeMedia;
   activeMedia = null;
   if (!media) return;
+  clearTimeout(media.testDeadlineTimer);
   clearInterval(media.heartbeat);
   clearInterval(media.diagnosticTimer);
   clearTimeout(media.bitrateTimer);
@@ -1285,6 +1286,18 @@ async function joinMedia(call) {
     if (!microphoneAllowed(call.id)) {
       disconnectMedia();
       return;
+    }
+    if (Number.isFinite(credentials.testRemainingMs)) {
+      // Stop the client even if the next heartbeat is delayed. The provider is
+      // also independently supervised during the bounded test window.
+      media.testDeadlineTimer = setTimeout(() => {
+        if (activeMedia !== media) return;
+        clearMicrophoneConsent(call.id);
+        disconnectMedia();
+        textStatus(ui.callStatus, "Isolated voice test window ended.");
+        void callAction({ id: call.id, action: "end" });
+      }, Math.max(0, credentials.testRemainingMs - 2000));
+      if (credentials.testRemainingMs <= 2000) { disconnectMedia(); return; }
     }
     media.roomStarted = performance.now();
     const joined = room.connect(credentials.url, credentials.token).then(() => {

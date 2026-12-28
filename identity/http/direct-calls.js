@@ -1,3 +1,4 @@
+import { voiceAcceptanceActor, voiceAcceptanceWindow } from '../voice-acceptance.mjs'
 import { recordSecurityEvent } from '../security-events.mjs'
 import { queuePush } from '../push.mjs'
 import { AuthError, readBearer, verifiedUser } from '../auth.mjs'
@@ -49,6 +50,15 @@ export function createDirectCallsHandler({
           }
           args = { id: data.id }
         }
+      }
+      // Outside the scoped trial, deny new calls and terminate a lingering heartbeat.
+      if (!voiceAcceptanceActor(user.id) && ['dial', 'accept', 'heartbeat'].includes(op)) {
+        const trial = voiceAcceptanceWindow()
+        if (op === 'heartbeat' && trial?.users.includes(user.id)) {
+          const ended = await run(user.id, 'end', args)
+          await clean(ended.cleanup)
+        }
+        return send(403, { error: 'Isolated voice test is not open for this account' })
       }
       const result = await run(user.id, op, args)
       const cleaned = await clean(result.cleanup)

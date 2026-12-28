@@ -1,3 +1,4 @@
+import { voiceAcceptanceActor, voiceAcceptanceCall, voiceAcceptanceWindow } from '../voice-acceptance.mjs'
 import { recordSecurityEvent } from '../security-events.mjs'
 import { AccessToken, TrackSource } from 'livekit-server-sdk'
 import { AuthError, readBearer, verifiedUser } from '../auth.mjs'
@@ -15,7 +16,8 @@ export default async function handler(req, res) {
     let started = performance.now()
     const user = await verifiedUser(readBearer(req))
     timing.auth = Math.round(performance.now() - started)
-    if (!directMediaEnabled()) return send(503, { error: 'Hosted media admission has not been verified' })
+    if (!directMediaEnabled()) return send(503, { error: 'Hosted media admission has not been verified or the test has ended' })
+    if (!voiceAcceptanceActor(user.id)) return send(403, { error: 'Account is outside the isolated voice test' })
     let input
     try { input = await readRequest(req) } catch { return send(400, { error: 'Invalid request' }) }
     if (typeof input.id !== 'string' || !callIdPattern.test(input.id)) return send(400, { error: 'Invalid call' })
@@ -28,6 +30,7 @@ export default async function handler(req, res) {
       recordSecurityEvent('media.access_denied')
       return send(403, { error: 'Call not accepted' })
     }
+    if (!voiceAcceptanceCall(state.call)) return send(403, { error: 'Call is outside the isolated voice test' })
     const { url, apiKey, secret, client } = directProvider()
     const name = directRoomName(input.id)
     started = performance.now()
@@ -49,12 +52,14 @@ export default async function handler(req, res) {
     started = performance.now()
     const confirm = await runDirectCall(user.id, 'media', { id: input.id })
     timing.confirm = Math.round(performance.now() - started)
-    if (confirm.code !== 'ok') {
+    if (confirm.code !== 'ok' || !voiceAcceptanceCall(confirm.call)) {
+      if (confirm.code === 'ok') await runDirectCall(user.id, 'end', { id: input.id })
       if (!(await cleanDirectRooms([input.id], { provider: client }))) recordSecurityEvent('media.cleanup_pending')
       recordSecurityEvent('media.access_denied')
       return send(403, { error: 'Call ended' })
     }
-    return send(200, { url, token, timing })
+    const trial = voiceAcceptanceWindow()
+    return send(200, { url, token, timing, ...(trial && { testRemainingMs: Math.max(0, trial.deadline - Date.now()) }) })
   } catch (error) {
     if (error instanceof AuthError) return send(error.status, { error: error.message })
     recordSecurityEvent('media.unavailable')

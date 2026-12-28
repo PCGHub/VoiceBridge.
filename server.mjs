@@ -1,3 +1,4 @@
+import { isVoiceAcceptance } from './identity/voice-acceptance.mjs'
 import { recordSecurityEvent } from './identity/security-events.mjs'
 import { reconcileSponsoredCalls } from './identity/sponsored-call.mjs'
 import messagesHandler from './identity/http/messages.js'
@@ -318,8 +319,9 @@ function createApi({
   const expectedOrigin = parsePublicOrigin(publicOrigin)
   const roomUrl = parseLiveKitUrl(liveKitUrl)
   const speechUrl = parseSpeechUrl(speechWsUrl)
-  const speechReady = Boolean(speechUrl && speechTokenSecret && Buffer.byteLength(speechTokenSecret) >= 32)
-  const configured = Boolean(roomUrl && liveKitApiKey && liveKitApiSecret)
+  const acceptanceOnly = isVoiceAcceptance({ ...process.env, LIVEKIT_URL: liveKitUrl })
+  const speechReady = Boolean(!acceptanceOnly && speechUrl && speechTokenSecret && Buffer.byteLength(speechTokenSecret) >= 32)
+  const configured = Boolean(!acceptanceOnly && roomUrl && liveKitApiKey && liveKitApiSecret)
   const ownsStore = roomStore === undefined && configured
   const store = ownsStore ? createRoomStore() : roomStore
   const liveKitReady = Boolean(configured && store)
@@ -694,7 +696,7 @@ function createApi({
   }
 
   const translate = post(async (request, response) => {
-    if (!legacyTextTranslation) throw new HttpError(404, 'Page not found.')
+    if (acceptanceOnly || !legacyTextTranslation) throw new HttpError(404, 'Page not found.')
     limitTranslation(request)
     const input = translationInput(await readJson(request))
     if (input.from === input.to) return sendJson(response, 200, { translation: input.text })
