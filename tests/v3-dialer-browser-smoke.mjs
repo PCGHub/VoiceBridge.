@@ -92,6 +92,18 @@ try {
     assert.equal(await page.locator('#pun').inputValue(),'20')
     assert.equal(await page.locator('#check').isDisabled(),true)
     assert.equal(await page.locator('#translated-call').isDisabled(),true)
+    if (size.width < 600) {
+      const keypad = await page.locator('#dial-panel').boundingBox()
+      const navigation = await page.locator('.tabs').boundingBox()
+      const callButton = await page.locator('#check').boundingBox()
+      const heading = await page.locator('#recent-heading').boundingBox()
+      assert.ok(keypad && navigation && callButton && heading)
+      assert.ok(keypad.y + keypad.height <= navigation.y + 2, 'keypad must not overlap bottom navigation')
+      assert.ok(callButton.y >= 0 && callButton.y + callButton.height <= navigation.y + 2, 'call control must be visible')
+      assert.ok(heading.y >= 0 && heading.y + heading.height <= keypad.y, 'close/filter heading remains above keypad')
+      assert.equal(await page.evaluate(() => window.scrollY),0)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true)
+    }
     await page.locator('#clear').click()
     if (process.env.VB_SCREENSHOT_DIR && size.width===390) {
       await page.locator('#pun').fill('2000000001')

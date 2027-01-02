@@ -334,3 +334,145 @@ body[data-signed-in] .tabs [data-missed-count], body[data-signed-in] .tabs [data
   .recent-time { font-size: 11px; }
   body[data-signed-in] .preview { display: none; }
 }
+
+/* Dock the phone keypad directly above the existing bottom navigation.
+   On portrait phones only, the recent list scrolls independently; the
+   keypad, filters and close control remain in view. Retain normal flow
+   while a call is present or when the viewport is extremely short. */
+@media (max-width: 660px) and (min-height: 431px) {
+  body[data-signed-in]:has(#dashboard.dial-pad-open):not(:has(.workspace[data-call-present])) {
+    --vb-nav-height: calc(65px + env(safe-area-inset-bottom));
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  body[data-signed-in]:has(#dashboard.dial-pad-open):not(:has(.workspace[data-call-present])) .topbar {
+    flex: 0 0 auto;
+  }
+  body[data-signed-in]:has(#dashboard.dial-pad-open):not(:has(.workspace[data-call-present])) .shell {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin-block: 0;
+    padding-bottom: var(--vb-nav-height);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  body[data-signed-in]:has(#dashboard.dial-pad-open):not(:has(.workspace[data-call-present])) .foot,
+  body[data-signed-in]:has(#dashboard.dial-pad-open):not(:has(.workspace[data-call-present])) #accountStatus:empty {
+    display: none;
+  }
+  #dashboard.dial-pad-open:not(:has(.workspace[data-call-present])) {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #dashboard.dial-pad-open:not(:has(.workspace[data-call-present])) #recents-identity {
+    display: none;
+  }
+  #dashboard.dial-pad-open:not(:has(.workspace[data-call-present])) .native-recents {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0 0 5px;
+    overflow: hidden;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) .recent-heading-row {
+    flex: none;
+    padding: 5px 0 3px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #recent-heading {
+    font-size: clamp(26px, 7vw, 33px);
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) .recent-tools button {
+    width: 38px;
+    height: 38px;
+    flex: none;
+    padding: 7px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) .recent-filters {
+    flex: none;
+    padding-bottom: 2px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) .recent-filters button {
+    font-size: 14px;
+    padding: 7px 4px 12px;
+    min-height: 35px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #recent-list {
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 0;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #recent-list:empty {
+    flex: 0 0 auto;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) .recent-row {
+    min-height: 60px;
+    padding: 4px 0;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) .recent-peer {
+    min-height: 43px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #recent-toggle {
+    flex: none;
+    min-height: 28px;
+    padding: 3px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) .workspace {
+    flex: 0 0 auto;
+    min-height: 0;
+    width: 100%;
+    background: #000;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel {
+    box-sizing: border-box;
+    max-height: min(59dvh, 400px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 4px 0 5px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dialer {
+    gap: 3px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel .dial-number {
+    min-height: 39px;
+    padding: 4px 8px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel .keys {
+    gap: 2px 12px;
+    margin: 0;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel .keys button {
+    min-height: clamp(38px, 7dvh, 52px);
+    padding: 2px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel .keys button span {
+    font-size: clamp(28px, 6.5vw, 34px);
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel .dial-actions {
+    margin-top: 4px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel .dial-actions button {
+    min-height: 42px;
+    padding: 5px 7px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel #check {
+    min-height: 45px;
+  }
+  .dial-pad-open:not(:has(.workspace[data-call-present])) #dial-panel .status {
+    font-size: 11px;
+    line-height: 1.25;
+  }
+  body[data-signed-in]:has(#dashboard.dial-pad-open):not(:has(.workspace[data-call-present])) .tabs {
+    min-height: var(--vb-nav-height);
+  }
+}

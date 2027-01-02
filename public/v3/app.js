@@ -771,6 +771,17 @@ function renderRecentCalls(archivedCalls = calls.filter(c => !activeStates.has(c
     recentFilter === "missed" ? "No missed calls." : "No completed calls yet.");
 }
 
+function revealDialPad() {
+  // Mobile portrait uses a viewport-sized layout with its own scrollable
+  // recent list. Other layouts retain normal document scrolling.
+  if (window.matchMedia("(max-width: 660px) and (min-height: 431px)").matches
+    && !document.querySelector(".workspace[data-call-present]")) {
+    window.scrollTo(0, 0);
+  } else {
+    ui["dial-panel"].scrollIntoView({ block: "nearest" });
+  }
+}
+
 function setDialPad(open) {
   dialPadOpen = !!open;
   const visible = selectedTab === "Recents" && dialPadOpen;
@@ -1501,7 +1512,7 @@ function selectDialNumber(pun) {
   ui.pun.value = pun || "";
   setDialPad(true);
   if (!window.matchMedia("(pointer: coarse)").matches) ui.pun.focus({preventScroll:true});
-  ui["dial-panel"].scrollIntoView({ block: "nearest" });
+  revealDialPad();
 }
 
 function showContactHistory(pun) {
@@ -2101,7 +2112,7 @@ ui["setup-logout"].addEventListener("click", () => void signOut());
 ui["recent-toggle"].addEventListener("click", () => { showAllRecent = !showAllRecent; renderRecentCalls(); });
 ui["dial-shortcut"].addEventListener("click", () => {
   setDialPad(!dialPadOpen);
-  if (dialPadOpen) ui["dial-panel"].scrollIntoView({block:"nearest"});
+  if (dialPadOpen) revealDialPad();
 });
 ui["recent-search-toggle"].addEventListener("click", () => {
   const show = ui["recent-search-box"].hidden;
