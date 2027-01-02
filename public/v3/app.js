@@ -2,6 +2,7 @@ import { inboundPacketDelta, mediaAdvice, mediaBitrate, summarizeProbes } from "
 import { accountCallback, accountRedirect, clearAccountCallback, loadAuth } from "./auth.js";
 import { closeStaleCalls, deviceOwner, pushDefaults, pushSupported, removeDevice, saveDevice } from "./push.js";
 import { createMediaWarmup } from "./media-warmup.js";
+import { applyContactSave, contactNameParts, contactDisplayName } from "./contact-editor.js";
 
 const ui = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((element) => [element.id, element]),
@@ -31,6 +32,9 @@ let showAllRecent = false;
 let recentFilter = "all";
 let dialPadOpen = false;
 let recentDetailPun = null;
+let contactEditorMode = "create";
+let contactEditorRevision = 0;
+let contactMessageBusy = false;
 const stateLabel = {
   ended: "Ended", declined: "Declined", missed: "Missed", cancelled: "Cancelled", canceled: "Cancelled",
 };
@@ -286,6 +290,14 @@ function setSignedOut() {
   recentFilter = "all";
   dialPadOpen = false;
   recentDetailPun = null;
+  ++contactEditorRevision;
+  contactMessageBusy = false;
+  ui["contact-editor"].close();
+  ui["contact-editor-status"].textContent = "";
+  ui["contact-save"].disabled = false;
+  ui["contact-cancel"].disabled = false;
+  ui["contact-existing"].replaceChildren();
+  ui["dial-number-action-status"].textContent = "";
   ui["recent-search"].value = "";
   ui["recent-search-box"].hidden = true;
   ui["recent-search-toggle"].setAttribute("aria-expanded", "false");
@@ -725,6 +737,7 @@ function openRecentDetail(call) {
     timeDisplay(call.created_at), callDuration(call),
   ].filter(Boolean).join(" · ");
   ui["recent-detail-dial"].disabled = !recentDetailPun;
+  ui["recent-detail-save"].disabled = !recentDetailPun;
   ui["recent-detail"].showModal();
 }
 
@@ -789,6 +802,7 @@ function setDialPad(open) {
   ui.dashboard.classList.toggle("dial-pad-open", visible);
   ui["dial-shortcut"].setAttribute("aria-expanded", String(visible));
   ui["dial-shortcut"].setAttribute("aria-label", visible ? "Close dial pad" : "Open dial pad");
+  updateDialNumberActions();
   if (visible) warmVoiceConnection();
 }
 
@@ -1526,7 +1540,75 @@ function showContactHistory(pun) {
   ui["contact-history"].scrollIntoView({block:"nearest"});
 }
 ui["close-contact-history"].addEventListener("click",()=>{ui["contact-history"].hidden=true;});
+function updateDialNumberActions() {
+  const visible = selectedTab === "Recents" && dialPadOpen && Boolean(ui.pun.value.trim());
+  ui["dial-number-actions"].hidden = !visible;
+  ui.dashboard.classList.toggle("dial-number-entered", visible);
+  ui["dial-add-existing"].disabled = !contactList.length;
+  ui["dial-send-message"].disabled = contactMessageBusy;
+  if (!visible) textStatus(ui["dial-number-action-status"], "");
+}
+
+function openContactEditor(mode = "create", raw = "", contact = null) {
+  if (!profile || ui["contact-editor"].open) return;
+  const known = contactList.find(item => item.pun === raw.trim());
+  // Never silently replace an existing number. Offer explicit edit mode.
+  if (mode === "create" && known) { mode = "edit"; contact = known; }
+  if (mode === "existing" && !contactList.length) return;
+  ++contactEditorRevision;
+  contactEditorMode = mode;
+  ui["contact-form"].reset();
+  textStatus(ui["contact-editor-status"], "");
+  ui["contact-editor-title"].textContent = mode === "edit" ? "Edit Contact" :
+    mode === "existing" ? "Add to Existing Contact" : "Create New Contact";
+  ui["contact-existing-picker"].hidden = mode !== "existing";
+  ui["contact-name-fields"].hidden = mode === "existing";
+  ui["contact-label"].required = mode !== "existing";
+  ui["contact-existing"].required = mode === "existing";
+  ui["contact-existing"].replaceChildren(new Option("Select contact", ""));
+  if (mode === "existing") {
+    for (const item of contactList) {
+      ui["contact-existing"].append(new Option(item.name + " · " + item.pun, item.pun));
+    }
+  }
+  const [first, last] = contactNameParts(contact?.name);
+  ui["contact-label"].value = first;
+  ui["contact-last-name"].value = last;
+  ui["contact-pun"].value = contact?.pun ?? raw;
+  ui["contact-pun"].readOnly = mode === "edit";
+  ui["contact-save"].disabled = false;
+  ui["contact-cancel"].disabled = false;
+  ui["contact-editor"].showModal();
+  if (mode === "existing") ui["contact-existing"].focus();
+  else ui["contact-label"].focus();
+}
+
+async function openDialMessage() {
+  if (!profile || contactMessageBusy || !ui.pun.value.trim()) return;
+  const owner = profile, raw = ui.pun.value.trim();
+  contactMessageBusy = true;
+  updateDialNumberActions();
+  textStatus(ui["dial-number-action-status"], "Checking PCGH number…");
+  try {
+    const known = contactList.find(item => item.pun === raw);
+    const { pun } = known ?? await request("/api/identity", { action: "lookup", pun: raw });
+    if (profile !== owner || ui.pun.value.trim() !== raw || !dialPadOpen) return;
+    if (!/^[1-9][0-9]{9}$/.test(pun ?? "")) throw new Error("This PCGH number could not be verified.");
+    setTabs("Messages");
+    selectChat(pun);
+    ui.messageBody.focus();
+  } catch (error) {
+    if (profile === owner && ui.pun.value.trim() === raw) textStatus(ui["dial-number-action-status"], error.message, true);
+  } finally {
+    if (profile === owner) {
+      contactMessageBusy = false;
+      updateDialNumberActions();
+    }
+  }
+}
+
 function renderContacts() {
+  updateDialNumberActions();
   ui["contact-list"].replaceChildren();
   if (!contactList.length) {
     const empty = document.createElement("p");
@@ -1540,11 +1622,7 @@ function renderContacts() {
       button("Dial", () => selectDialNumber(pun)),
       button("Message", () => { setTabs("Messages"); selectChat(pun); ui.messageBody.focus(); }),
       button("History", () => showContactHistory(pun)),
-      button("Edit", () => {
-        ui["contact-label"].value = name;
-        ui["contact-pun"].value = pun;
-        ui["contact-label"].focus();
-      }),
+      button("Edit", () => openContactEditor("edit", pun, {name,pun})),
       button("Remove", () => {
         contactList = contactList.filter((contact) => contact.pun !== pun);
         const saved = saveContacts();
@@ -1558,40 +1636,58 @@ function renderContacts() {
 
 async function addContact(event) {
   event.preventDefault();
-  if (!profile) return;
-  const owner = profile;
-  const submit = ui["contact-form"].querySelector("button");
-  const name = ui["contact-label"].value.trim();
-  if (!name) {
-    textStatus(ui["contacts-status"], "Enter a contact name.", true);
+  if (!profile || ui["contact-save"].disabled) return;
+  const owner = profile, revision = contactEditorRevision, mode = contactEditorMode;
+  const raw = ui["contact-pun"].value.trim();
+  const previous = mode === "existing"
+    ? contactList.find(item => item.pun === ui["contact-existing"].value) : null;
+  const name = mode === "existing" ? previous?.name :
+    contactDisplayName(ui["contact-label"].value, ui["contact-last-name"].value);
+  if (!name || name.length > 60) {
+    textStatus(ui["contact-editor-status"], name ? "Use a contact name of 60 characters or fewer." :
+      mode === "existing" ? "Choose a contact first." : "Enter a contact name.", true);
     return;
   }
-  submit.disabled = true;
+  ui["contact-save"].disabled = true;
+  ui["contact-cancel"].disabled = true;
+  textStatus(ui["contact-editor-status"], "Verifying PCGH number…");
   try {
-    const raw = ui["contact-pun"].value.trim();
-    const existing = contactList.find(({ pun }) => pun === raw);
-    const { pun } = existing ?? await request("/api/identity", { action: "lookup", pun: raw });
-    if (profile !== owner) return;
-    if (!/^[1-9][0-9]{9}$/.test(pun ?? "")) throw new Error("This PCGH number could not be verified.");
-    const remaining = contactList.filter((contact) => contact.pun !== pun);
-    if (remaining.length >= 200) throw new Error("Remove a contact before saving another.");
-    contactList = [...remaining, { name, pun }].sort((left, right) => left.name.localeCompare(right.name));
+    const existing = contactList.find(({pun}) => pun === raw);
+    const { pun } = existing ?? await request("/api/identity", {action:"lookup", pun:raw});
+    if (profile !== owner || revision !== contactEditorRevision) return;
+    contactList = applyContactSave(contactList, {mode, pun, name, originalPun:raw});
     const saved = saveContacts();
+    ui["contact-editor"].close();
     ui["contact-form"].reset();
+    ui["contact-search"].value = "";
+    setTabs("Contacts");
     textStatus(ui["contacts-status"], saved ? "Contact saved." : "Contact saved for this session. Browser storage is unavailable.");
     renderContacts();
     renderCalls();
+    renderMessages();
   } catch (error) {
-    if (profile === owner) textStatus(ui["contacts-status"], error.message, true);
+    if (profile === owner && revision === contactEditorRevision) textStatus(ui["contact-editor-status"], error.message, true);
   } finally {
-    submit.disabled = false;
+    if (revision === contactEditorRevision) {
+      ui["contact-save"].disabled = false;
+      ui["contact-cancel"].disabled = false;
+    }
   }
 }
 
 function updateMessageBadge() {
   const tab = document.querySelector('[data-tab="Messages"]');
   const count = messageState.unseen.size;
-  tab.textContent = count ? "Messages (" + count + ")" : "Messages";
+  let badge = tab.querySelector("[data-message-count]");
+  if (!badge) {
+    badge = document.createElement("span");
+    badge.dataset.messageCount = "";
+    badge.className = "message-count";
+    tab.append(badge);
+  }
+  badge.hidden = !count;
+  badge.textContent = String(count);
+  badge.setAttribute("aria-label", count + " unread messages");
 }
 function clearMessageAlerts() {
   messageState.unseen.clear();
@@ -2011,13 +2107,18 @@ ui["share-pun"].addEventListener("click", async () => {
 
 document.querySelectorAll("[data-digit]").forEach((control) => control.addEventListener("click", () => {
   if (ui.pun.value.length < ui.pun.maxLength) ui.pun.value += control.dataset.digit;
+  textStatus(ui["dial-number-action-status"], "");
+  updateDialNumberActions();
 }));
 ui.backspace.addEventListener("click", () => {
   ui.pun.value = ui.pun.value.slice(0, -1);
+  textStatus(ui["dial-number-action-status"], "");
+  updateDialNumberActions();
 });
 ui.clear.addEventListener("click", () => {
   ui.pun.value = "";
   textStatus(ui.status, "");
+  updateDialNumberActions();
 });
 function openTranslationSetup(action, peer) {
   if (!callingReady) {
@@ -2181,6 +2282,14 @@ document.querySelectorAll("[data-tab]").forEach((control) => control.addEventLis
   setTabs(tab);
   if (window.matchMedia("(max-width: 660px)").matches) tabPanels[tab].scrollIntoView({ block: "start" });
 }));
+ui.pun.addEventListener("input", () => { textStatus(ui["dial-number-action-status"], ""); updateDialNumberActions(); });
+ui["dial-create-contact"].addEventListener("click", () => openContactEditor("create", ui.pun.value));
+ui["dial-add-existing"].addEventListener("click", () => openContactEditor("existing", ui.pun.value));
+ui["dial-send-message"].addEventListener("click", () => void openDialMessage());
+ui["new-contact"].addEventListener("click", () => openContactEditor());
+ui["contact-cancel"].addEventListener("click", () => { if (!ui["contact-save"].disabled) ui["contact-editor"].close(); });
+ui["contact-editor"].addEventListener("cancel", event => { if (ui["contact-save"].disabled) event.preventDefault(); });
+ui["recent-detail-save"].addEventListener("click", () => { const pun=recentDetailPun; ui["recent-detail"].close(); if (pun) openContactEditor("create",pun); });
 ui["contact-search"].addEventListener("input", renderContacts);
 ui["contact-form"].addEventListener("submit", (event) => void addContact(event));
 ui.messageForm.addEventListener("submit", (event) => void sendMessage(event));

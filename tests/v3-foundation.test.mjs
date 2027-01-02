@@ -44,6 +44,12 @@ test('phone-style Recents keeps the identity, keypad and call controls accessibl
   assert.match(html, /data-recent-filter="missed" aria-pressed="false"/)
   assert.match(html, /id="recent-search"/)
   assert.match(html, /id="recent-detail"/)
+  assert.match(html, /id="dial-number-actions"[^>]*hidden/)
+  assert.match(html, /<dialog id="contact-editor"/)
+  for (const key of ['dial-create-contact','dial-add-existing','dial-send-message','contact-label','contact-last-name','contact-pun','contact-save','new-contact']) assert.ok(ids.includes(key), key)
+  const editor = await fetch(base + '/v3/contact-editor.js')
+  assert.equal(editor.status, 200)
+  assert.match(await editor.text(), /export function applyContactSave/)
   for (const key of ['identity-pun','pun','check','translated-call','call-panel','hang-up','contacts-panel','messagePanel','identity-panel']) {
     assert.ok(ids.includes(key), key)
   }

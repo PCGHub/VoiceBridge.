@@ -476,3 +476,66 @@ body[data-signed-in] .tabs [data-missed-count], body[data-signed-in] .tabs [data
     min-height: var(--vb-nav-height);
   }
 }
+
+/* Native-style contact actions and editor. Save to VoiceBridge only; these
+   controls use the established per-account PUN/name contact storage. */
+.number-actions { display: grid; align-content: start; gap: 4px; overflow-y: auto; min-height: 0; }
+.number-actions button, .contact-new {
+  display: flex; align-items: center; gap: 17px; width: 100%; padding: 12px 5px;
+  min-height: 48px; text-align: left; font-size: clamp(15px, 4vw, 19px);
+  font-weight: 500; background: transparent; border: 0; border-radius: 8px; color: #e5e5e5;
+}
+.number-actions button:hover:not(:disabled), .contact-new:hover:not(:disabled) { background: #1c1c1c; }
+.number-actions svg, .contact-new svg, #contact-editor svg {
+  width: 24px; height: 24px; flex: none; fill: none; stroke: #b6b6b6;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.number-actions .status { padding: 0 5px; }
+#dashboard.dial-number-entered :is(.recent-filters,#recent-list,#recent-toggle,#recent-status,#recent-search-box,#missed-call-notice,#recent-search-toggle) { display: none; }
+#dashboard.dial-number-entered .number-actions { flex: 1 1 auto; min-height: 0; overscroll-behavior: contain; }
+.contact-new { margin: 8px 0; color: #7cb8ff; }
+.contact-new svg { stroke: #7cb8ff; }
+.message-count { background: #2674c7; border-radius: 12px; color: #fff; padding: 1px 5px; font-size: 11px; }
+
+#contact-editor {
+  box-sizing: border-box;
+  margin: auto; padding: 0;
+  width: min(100% - 28px, 560px); max-width: none;
+  max-height: min(90dvh, 760px); height: auto;
+  border: 1px solid #2a2a2a; border-radius: 18px;
+  color: #e6e6e6; background: #000; overflow: hidden;
+}
+#contact-editor::backdrop { background: #000b; }
+.contact-editor-form { display: flex; flex-direction: column; min-height: 0; max-height: inherit; }
+.contact-editor-header {
+  flex: none; display: grid; grid-template-columns: 46px minmax(0, 1fr) 46px;
+  align-items: center; gap: 8px; padding: 15px 16px 10px; background: #000;
+}
+.contact-editor-header h2 { font-size: clamp(19px, 5vw, 23px); font-weight: 650; line-height: 1.25; color: #e4e4e4; letter-spacing: -.02em; }
+.contact-editor-header button { display: grid; place-items: center; border: 0; background: transparent; padding: 8px; min-height: 44px; border-radius: 50%; }
+.contact-editor-header button:hover:not(:disabled) { background: #222; }
+.contact-editor-header button svg { width: 27px; height: 27px; }
+.contact-editor-fields { flex: 1 1 auto; overflow-y: auto; min-height: 0; padding: 20px 24px 30px; overscroll-behavior: contain; }
+.contact-field-row { display: grid; grid-template-columns: 30px minmax(0,1fr); align-items: start; gap: 19px; padding: 13px 0 19px; }
+.contact-field-row > svg { margin-top: 12px; }
+.contact-save-target strong { font-size: 17px; font-weight: 500; }
+.contact-save-target p { margin-top: 4px; color: #a0a0a0; font-size: 14px; }
+.contact-field-stack { min-width: 0; display: grid; gap: 12px; }
+#contact-editor :is(input,select) { width: 100%; border: 0; border-bottom: 1px solid #535353; border-radius: 0; background: #000; color: #e9e9e9; min-height: 47px; padding: 10px 0 9px; font: 400 17px/1.3 system-ui,sans-serif; }
+#contact-editor input::placeholder { color: #8a8a8a; }
+#contact-editor :is(input,select):focus { border-bottom-color: #318aff; }
+#contact-editor input[readonly] { color: #b1b1b1; }
+.contact-number-label { color: #a8a8a8; font-size: 13px; }
+#contact-existing-picker label { color: #a8a8a8; font-size: 13px; margin-bottom: 4px; }
+#contact-existing-picker .status { color: #aaa; margin-top: 9px; }
+#contact-editor-status { margin: 9px 0 0 49px; font-size: 13px; }
+@media (max-width: 660px) {
+  #contact-editor { position: fixed; inset: 0; margin: 0; width: 100%; height: 100dvh; max-height: none; max-width: none; border: 0; border-radius: 0; }
+  #contact-editor .contact-editor-form { height: 100%; }
+  #contact-editor .contact-editor-header { padding-top: max(10px, env(safe-area-inset-top)); }
+  #contact-editor .contact-editor-fields { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+}
+@media (max-width: 660px) and (min-height: 431px) {
+  .dial-number-entered:not(:has(.workspace[data-call-present])) .number-actions { padding-top: 6px; gap: 0; }
+  .dial-number-entered:not(:has(.workspace[data-call-present])) .number-actions button { min-height: 40px; padding: 7px 3px; }
+}

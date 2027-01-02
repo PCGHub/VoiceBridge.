@@ -37,6 +37,7 @@ try {
   await page.locator('#enableAudio').click()
 
   await page.getByRole('button', { name: 'Contacts', exact: true }).click()
+  await page.locator('#new-contact').click()
   await page.locator('#contact-label').fill('Spanish teammate')
   await page.locator('#contact-pun').fill('+34' + anotherPun)
   await page.locator('#contact-form').getByRole('button', { name: 'Save contact' }).click()
