@@ -32,6 +32,24 @@ test('V3 is mounted independently and preserves the original V2 routes', async t
   assert.match(await warmup.text(), /export function createMediaWarmup/)
 })
 
+test('phone-style Recents keeps the identity, keypad and call controls accessible', async t => {
+  const base = await boot(t)
+  const html = await (await fetch(base + '/v3')).text()
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1])
+  assert.equal(new Set(ids).size, ids.length, 'UI IDs must be unique')
+  assert.ok(html.indexOf('id="recent-panel"') < html.indexOf('id="dial-panel"'))
+  assert.match(html, /id="dial-panel" hidden/)
+  assert.match(html, /id="dial-shortcut"[^>]+aria-controls="dial-panel"[^>]+aria-expanded="false"/)
+  assert.match(html, /data-recent-filter="all" aria-pressed="true"/)
+  assert.match(html, /data-recent-filter="missed" aria-pressed="false"/)
+  assert.match(html, /id="recent-search"/)
+  assert.match(html, /id="recent-detail"/)
+  for (const key of ['identity-pun','pun','check','translated-call','call-panel','hang-up','contacts-panel','messagePanel','identity-panel']) {
+    assert.ok(ids.includes(key), key)
+  }
+  assert.deepEqual([...html.matchAll(/data-digit="([^"]+)"/g)].map(m => m[1]), ['1','2','3','4','5','6','7','8','9','+','0'])
+})
+
 test('the direct dialer and private inboxes require authentication', async t => {
   const base = await boot(t)
   for (const [path, method] of [['direct-calls','POST'], ['direct-media','POST'], ['messages','GET'], ['verification','GET']]) {

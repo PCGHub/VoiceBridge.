@@ -73,28 +73,52 @@
         <p id="identity-status" class="status" role="status" hidden></p>
       </section>
 
-<div class="workspace">
-        <section id="dial-panel" class="panel dial-panel" aria-labelledby="dial-heading">
+      <section id="recent-panel" class="panel detail-panel native-recents" aria-labelledby="recent-heading">
+        <div class="recent-heading-row">
+          <h2 id="recent-heading">Recents</h2>
+          <div class="recent-tools">
+            <button id="recent-search-toggle" type="button" aria-label="Search calls" aria-controls="recent-search-box" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button>
+            <button id="dial-shortcut" type="button" aria-label="Open dial pad" aria-controls="dial-panel" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h2m4 0h2m4 0h2M5 10h2m4 0h2m4 0h2M5 16h2m4 0h2m4 0h2m-8 5h2" stroke-linecap="round"/></svg></button>
+          </div>
+        </div>
+        <div id="recent-search-box" hidden><label class="visually-hidden" for="recent-search">Search call history</label><input id="recent-search" type="search" autocomplete="off" placeholder="Name or PCGH number"></div>
+        <div class="recent-filters" role="group" aria-label="Filter calls">
+          <button type="button" data-recent-filter="all" aria-pressed="true">All</button>
+          <button type="button" data-recent-filter="missed" aria-pressed="false">Missed Calls</button>
+        </div>
+        <div id="recent-list" class="list"></div>
+        <button id="recent-toggle" type="button" aria-expanded="false" hidden>View all calls</button>
+        <p id="recent-status" class="status" role="status">Loading call history…</p>
+      </section>
+
+      <div class="workspace">
+        <section id="dial-panel" hidden class="panel dial-panel" aria-labelledby="dial-heading">
           <div class="panel-heading">
-            <h2 id="dial-heading">Dialer</h2>
-            <p>Enter a PCGH number or select a contact.</p>
+            <h2 id="dial-heading" class="visually-hidden">Dialer</h2>
           </div>
           <form id="dialer" class="form">
             <label class="visually-hidden" for="pun">Recipient PCGH number</label>
             <input id="pun" class="dial-number" type="tel" inputmode="tel" autocomplete="off" maxlength="40" placeholder="Enter PCGH number" required>
             <div class="keys" aria-label="Dial pad">
-              <button type="button" data-digit="1">1</button><button type="button" data-digit="2">2</button><button type="button" data-digit="3">3</button>
-              <button type="button" data-digit="4">4</button><button type="button" data-digit="5">5</button><button type="button" data-digit="6">6</button>
-              <button type="button" data-digit="7">7</button><button type="button" data-digit="8">8</button><button type="button" data-digit="9">9</button>
-              <button type="button" data-digit="+" aria-label="Plus">+</button><button type="button" data-digit="0">0</button>
-              <button type="button" id="backspace" aria-label="Delete last digit">⌫</button>
+              <button type="button" data-digit="1"><span>1</span><small aria-hidden="true">&nbsp;</small></button>
+              <button type="button" data-digit="2"><span>2</span><small aria-hidden="true">ABC</small></button>
+              <button type="button" data-digit="3"><span>3</span><small aria-hidden="true">DEF</small></button>
+              <button type="button" data-digit="4"><span>4</span><small aria-hidden="true">GHI</small></button>
+              <button type="button" data-digit="5"><span>5</span><small aria-hidden="true">JKL</small></button>
+              <button type="button" data-digit="6"><span>6</span><small aria-hidden="true">MNO</small></button>
+              <button type="button" data-digit="7"><span>7</span><small aria-hidden="true">PQRS</small></button>
+              <button type="button" data-digit="8"><span>8</span><small aria-hidden="true">TUV</small></button>
+              <button type="button" data-digit="9"><span>9</span><small aria-hidden="true">WXYZ</small></button>
+              <button type="button" data-digit="+" aria-label="Plus"><span>+</span></button>
+              <button type="button" data-digit="0"><span>0</span><small aria-hidden="true">&nbsp;</small></button>
+              <button type="button" id="backspace" aria-label="Delete last digit"><span>⌫</span></button>
             </div>
             <p class="visually-hidden" id="microphone-notice">Calling or accepting shares microphone audio with the other participant.</p>
             <div class="actions dial-actions">
               <button type="button" id="clear">Clear</button>
-              <button type="submit" class="primary" id="check">Call</button>
+              <button type="submit" class="primary" id="check" aria-describedby="microphone-notice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h3l2 5-3 2c1.3 3 3 4.7 6 6l2-3 5 2v3c0 2-1 3-3 3C9 20 4 15 3 6c0-2 1-3 3-3Z"/></svg>Call</button>
+              <button type="button" id="translated-call" aria-describedby="translation-availability">Translated call</button>
             </div>
-            <button type="button" id="translated-call" aria-describedby="translation-availability">Translated call</button>
             <p id="translation-availability" class="status" hidden>Translated calls are unavailable in this deployment.</p>
             <p class="status" role="status" id="status" hidden></p>
           </form>
@@ -148,19 +172,11 @@
       </div>
 
       <nav class="tabs" aria-label="Dashboard">
-        <button id="dial-shortcut" type="button" aria-label="Dialer"><img src="/v3/icon.svg" width="28" height="28" alt=""></button>
-        <button type="button" data-tab="Recents" aria-controls="recent-panel" aria-pressed="true">Recents</button>
-        <button type="button" data-tab="Contacts" aria-controls="contacts-panel" aria-pressed="false">Contacts</button>
-        <button type="button" data-tab="Messages" aria-controls="messagePanel" aria-pressed="false">Messages</button>
-        <button type="button" data-tab="Identity" aria-controls="identity-panel" aria-pressed="false">Identity</button>
+        <button type="button" data-tab="Recents" aria-controls="recent-panel" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg><span>Recents</span></button>
+        <button type="button" data-tab="Contacts" aria-controls="contacts-panel" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 21v-1.5a7.5 7.5 0 0 1 15 0V21Z"/></svg><span>Contacts</span></button>
+        <button type="button" data-tab="Messages" aria-controls="messagePanel" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v13H9l-5 4Z"/><path d="M8 9h8m-8 4h5"/></svg><span>Messages</span></button>
+        <button type="button" data-tab="Identity" aria-controls="identity-panel" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M6 15h6m3-5h3m-3 4h3"/></svg><span>Identity</span></button>
       </nav>
-
-      <section id="recent-panel" class="panel detail-panel" aria-labelledby="recent-heading">
-        <div class="panel-heading"><h2 id="recent-heading">Recent calls</h2></div>
-        <div id="recent-list" class="list"></div>
-        <button id="recent-toggle" type="button" aria-expanded="false" hidden>View all calls</button>
-        <p id="recent-status" class="status" role="status">Loading call history…</p>
-      </section>
 
       <section id="contacts-panel" class="panel detail-panel" aria-labelledby="contacts-heading" hidden>
         <div class="panel-heading"><h2 id="contacts-heading">Contacts</h2></div>
@@ -247,6 +263,15 @@
 
 
     <footer class="foot">Calls require an internet connection. PCGH numbers work inside VoiceBridge. External SMS and third-party verification are not active.</footer>
+    <dialog id="recent-detail" aria-labelledby="recent-detail-heading">
+      <h2 id="recent-detail-heading">Call details</h2>
+      <p id="recent-detail-number"></p>
+      <p id="recent-detail-summary"></p>
+      <div class="actions">
+        <button id="recent-detail-dial" class="primary" type="button">Open dial pad</button>
+        <button id="recent-detail-close" type="button">Close</button>
+      </div>
+    </dialog>
     <dialog id="translation-setup" aria-labelledby="translation-setup-heading">
       <form id="translation-setup-form" class="form">
         <h2 id="translation-setup-heading">Translated call</h2>

@@ -28,6 +28,12 @@ let calls = [];
 let contactList = [];
 let selectedTab = "Recents";
 let showAllRecent = false;
+let recentFilter = "all";
+let dialPadOpen = false;
+let recentDetailPun = null;
+const stateLabel = {
+  ended: "Ended", declined: "Declined", missed: "Missed", cancelled: "Cancelled", canceled: "Cancelled",
+};
 let callingReady = false;
 let callPoll;
 let callPollOwner;
@@ -277,6 +283,17 @@ function setSignedOut() {
   callingReady = false;
   mediaWarmup.reset();
   showAllRecent = false;
+  recentFilter = "all";
+  dialPadOpen = false;
+  recentDetailPun = null;
+  ui["recent-search"].value = "";
+  ui["recent-search-box"].hidden = true;
+  ui["recent-search-toggle"].setAttribute("aria-expanded", "false");
+  ui["recent-detail"].close();
+  ui["recent-detail-heading"].textContent = "Call details";
+  ui["recent-detail-number"].textContent = "";
+  ui["recent-detail-summary"].textContent = "";
+  updateRecentFilters();
   ui["calling-setup"].close();
   calls = [];
   updateCallScreen();
@@ -679,27 +696,91 @@ function renderCalls() {
     }
   }
 
-  const stateLabel = {
-    ended: "Ended", declined: "Declined", missed: "Missed", cancelled: "Cancelled", canceled: "Cancelled",
-  };
-  ui["recent-toggle"].hidden = archivedCalls.length <= 5;
-  ui["recent-toggle"].textContent = showAllRecent ? "Show fewer calls" : "View all calls";
-  ui["recent-toggle"].setAttribute("aria-expanded", String(showAllRecent));
-  for (const call of (showAllRecent ? archivedCalls : archivedCalls.slice(0, 5))) {
-    const detail = [
-      callDirection(call),
-      missedIncoming(call) ? "Missed call" : (stateLabel[call.state] ?? call.state),
-      timeDisplay(call.created_at),
-      callDuration(call),
-    ].filter(Boolean).join(" · ");
-    const actions = call.peerPun ? [button("Dial", () => selectDialNumber(call.peerPun))] : [];
-    const item = listItem(peerName(call.peerPun), detail, actions);
-    if (missedIncoming(call)) { item.style.borderLeft = "3px solid #dc2626"; item.querySelector("p").style.color = "#fca5a5"; }
-    ui["recent-list"].append(item);
-  }
-  textStatus(ui["recent-status"], archivedCalls.length ? "" : "No completed calls yet.");
+  renderRecentCalls(archivedCalls);
   setTranslationVisibility();
 }
+
+function updateRecentFilters() {
+  for (const control of document.querySelectorAll("[data-recent-filter]")) {
+    control.setAttribute("aria-pressed", String(control.dataset.recentFilter === recentFilter));
+  }
+}
+
+function compactCallTime(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.valueOf())) return "";
+  const today = new Date();
+  return date.toDateString() === today.toDateString()
+    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function openRecentDetail(call) {
+  if (!profile) return;
+  recentDetailPun = call.peerPun || null;
+  ui["recent-detail-heading"].textContent = peerName(call.peerPun);
+  ui["recent-detail-number"].textContent = call.peerPun || "";
+  ui["recent-detail-summary"].textContent = [
+    callDirection(call), missedIncoming(call) ? "Missed call" : (stateLabel[call.state] ?? call.state),
+    timeDisplay(call.created_at), callDuration(call),
+  ].filter(Boolean).join(" · ");
+  ui["recent-detail-dial"].disabled = !recentDetailPun;
+  ui["recent-detail"].showModal();
+}
+
+function renderRecentCalls(archivedCalls = calls.filter(c => !activeStates.has(c.state))) {
+  if (!profile) return;
+  const query = ui["recent-search"].value.trim().toLowerCase();
+  const visible = archivedCalls.filter(call => (
+    (recentFilter !== "missed" || missedIncoming(call)) &&
+    (!query || peerName(call.peerPun).toLowerCase().includes(query) || (call.peerPun || "").includes(query))
+  ));
+  const maximum = 12;
+  ui["recent-list"].replaceChildren();
+  ui["recent-toggle"].hidden = visible.length <= maximum;
+  ui["recent-toggle"].textContent = showAllRecent ? "Show fewer calls" : "View all calls";
+  ui["recent-toggle"].setAttribute("aria-expanded", String(showAllRecent));
+  for (const call of (showAllRecent ? visible : visible.slice(0, maximum))) {
+    const missed = missedIncoming(call);
+    const incoming = callDirection(call) === "Incoming";
+    const item = document.createElement("article");
+    item.className = "recent-row";
+    item.toggleAttribute("data-missed", missed);
+    const glyph = document.createElement("span");
+    glyph.className = "recent-direction";
+    glyph.setAttribute("aria-hidden", "true");
+    glyph.textContent = incoming ? "↙" : "↗";
+    const peer = button("", () => selectDialNumber(call.peerPun), "recent-peer");
+    peer.disabled = !call.peerPun;
+    const name = document.createElement("strong");
+    name.textContent = peerName(call.peerPun);
+    const detail = document.createElement("small");
+    detail.textContent = [missed ? "Missed call" : callDirection(call),
+      call.mode === "multilingual" ? "Translated" : "VoiceBridge", callDuration(call)].filter(Boolean).join(" · ");
+    peer.append(name, detail);
+    const when = document.createElement("time");
+    when.className = "recent-time";
+    when.textContent = compactCallTime(call.created_at);
+    if (call.created_at) when.dateTime = call.created_at;
+    const info = button("i", () => openRecentDetail(call), "recent-info");
+    info.setAttribute("aria-label", "Call details for " + peerName(call.peerPun));
+    item.append(glyph, peer, when, info);
+    ui["recent-list"].append(item);
+  }
+  textStatus(ui["recent-status"], visible.length ? "" : query ? "No matching calls." :
+    recentFilter === "missed" ? "No missed calls." : "No completed calls yet.");
+}
+
+function setDialPad(open) {
+  dialPadOpen = !!open;
+  const visible = selectedTab === "Recents" && dialPadOpen;
+  ui["dial-panel"].hidden = !visible;
+  ui.dashboard.classList.toggle("dial-pad-open", visible);
+  ui["dial-shortcut"].setAttribute("aria-expanded", String(visible));
+  ui["dial-shortcut"].setAttribute("aria-label", visible ? "Close dial pad" : "Open dial pad");
+  if (visible) warmVoiceConnection();
+}
+
 
 let callActionRevision = 0;
 
@@ -1417,10 +1498,10 @@ async function muteCall() {
 
 function selectDialNumber(pun) {
   setTabs("Recents");
-  ui.pun.value = pun;
-  ui.pun.focus();
-  warmVoiceConnection();
-  ui.pun.scrollIntoView({ block: "center" });
+  ui.pun.value = pun || "";
+  setDialPad(true);
+  if (!window.matchMedia("(pointer: coarse)").matches) ui.pun.focus({preventScroll:true});
+  ui["dial-panel"].scrollIntoView({ block: "nearest" });
 }
 
 function showContactHistory(pun) {
@@ -1875,7 +1956,9 @@ async function refreshVerification() {
 
 function setTabs(tab) {
   selectedTab = tab;
-  for (const id of ["dial-panel", "recents-identity"]) ui[id].hidden = tab !== "Recents";
+  ui["recents-identity"].hidden = tab !== "Recents";
+  if (tab !== "Recents") dialPadOpen = false;
+  setDialPad(dialPadOpen);
   for (const control of document.querySelectorAll("[data-tab]")) {
     const selected = control.dataset.tab === tab;
     control.setAttribute("aria-pressed", String(selected));
@@ -1917,15 +2000,12 @@ ui["share-pun"].addEventListener("click", async () => {
 
 document.querySelectorAll("[data-digit]").forEach((control) => control.addEventListener("click", () => {
   if (ui.pun.value.length < ui.pun.maxLength) ui.pun.value += control.dataset.digit;
-  ui.pun.focus();
 }));
 ui.backspace.addEventListener("click", () => {
   ui.pun.value = ui.pun.value.slice(0, -1);
-  ui.pun.focus();
 });
 ui.clear.addEventListener("click", () => {
   ui.pun.value = "";
-  ui.pun.focus();
   textStatus(ui.status, "");
 });
 function openTranslationSetup(action, peer) {
@@ -2018,8 +2098,32 @@ simulationRecordForm.addEventListener("submit", async (event) => {
   }
 });
 ui["setup-logout"].addEventListener("click", () => void signOut());
-ui["recent-toggle"].addEventListener("click", () => { showAllRecent = !showAllRecent; renderCalls(); });
-ui["dial-shortcut"].addEventListener("click", () => selectDialNumber(ui.pun.value));
+ui["recent-toggle"].addEventListener("click", () => { showAllRecent = !showAllRecent; renderRecentCalls(); });
+ui["dial-shortcut"].addEventListener("click", () => {
+  setDialPad(!dialPadOpen);
+  if (dialPadOpen) ui["dial-panel"].scrollIntoView({block:"nearest"});
+});
+ui["recent-search-toggle"].addEventListener("click", () => {
+  const show = ui["recent-search-box"].hidden;
+  ui["recent-search-box"].hidden = !show;
+  ui["recent-search-toggle"].setAttribute("aria-expanded", String(show));
+  if (show) ui["recent-search"].focus();
+  else { ui["recent-search"].value = ""; renderRecentCalls(); }
+});
+ui["recent-search"].addEventListener("input", () => { showAllRecent = false; renderRecentCalls(); });
+document.querySelectorAll("[data-recent-filter]").forEach(control => control.addEventListener("click", () => {
+  recentFilter = control.dataset.recentFilter;
+  showAllRecent = false;
+  updateRecentFilters();
+  renderRecentCalls();
+}));
+ui["recent-detail-close"].addEventListener("click", () => ui["recent-detail"].close());
+ui["recent-detail"].addEventListener("close", () => { recentDetailPun = null; });
+ui["recent-detail-dial"].addEventListener("click", () => {
+  const pun = recentDetailPun;
+  ui["recent-detail"].close();
+  if (pun) selectDialNumber(pun);
+});
 ui.enableAudio.addEventListener("click", async () => {
   const owner = profile;
   if (!owner) return;

@@ -227,3 +227,110 @@ button#check:hover:not(:disabled), [data-incoming] button.primary:hover:not(:dis
   #messagePanel:not(.chat-open) #chat-placeholder, #messagePanel.chat-open .chat-sidebar { display:none; }
   #chat-back { display:block; }
 }
+
+/* VoiceBridge phone-style Recents and expandable keypad. Keep the account,
+   contact, messaging, active-call and media logic independent of this skin. */
+body[data-signed-in] {
+  --panel: #151515;
+  --panel-depth: #080808;
+  --line: #2e2e2e;
+  --muted: #a8a8a8;
+  --accent: #318aff;
+  background: #000;
+  color: #ededed;
+  min-height: 100dvh;
+}
+body[data-signed-in] .topbar { border-bottom-color: #191919; background: #000; }
+body[data-signed-in] .identity-strip {
+  padding: 8px 0; margin: 0 0 8px; border: 0; border-radius: 0;
+  background: transparent; gap: 4px;
+}
+body[data-signed-in] .identity-strip h2 { font-size: 11px; color: #a8a8a8; }
+body[data-signed-in] .identity-strip .identity { font: 600 17px/1.3 system-ui, sans-serif; color: #ededed; letter-spacing: .035em; }
+body[data-signed-in] .identity-strip button { background: #171717; border-color: #303030; color: #ccc; min-height: 34px; padding: 5px 11px; }
+.native-recents { border: 0; background: transparent; padding: 8px 0 12px; margin-top: 0; }
+.recent-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0 20px; }
+#recent-heading { color: #ededed; font-size: clamp(33px, 8vw, 48px); letter-spacing: -.045em; line-height: 1.15; }
+.recent-tools { display: flex; align-items: center; gap: 14px; }
+.recent-tools button { display: grid; place-items: center; width: 44px; height: 44px; border: 0; background: #171717; border-radius: 50%; padding: 10px; color: #bdbdbd; }
+.recent-tools button:hover:not(:disabled) { background: #303030; }
+.recent-tools svg, .tabs svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+#dial-shortcut { width: 48px; height: 48px; border: 0; background: #222; color: #318aff; border-radius: 50%; padding: 10px; }
+#dial-shortcut[aria-expanded="true"] { background: #183053; color: #7ab6ff; }
+#recent-search-box { margin-bottom: 12px; }
+#recent-search { background: #171717; border-color: #353535; color: #eee; }
+#recent-search::placeholder { color: #a5a5a5; }
+.recent-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-bottom: 12px; }
+.recent-filters button { position: relative; background: transparent; border: 0; border-radius: 0; font-size: 16px; font-weight: 500; color: #aaa; padding: 12px 4px 18px; }
+.recent-filters button:hover:not(:disabled) { background: #171717; }
+.recent-filters button[aria-pressed="true"] { color: #e9e9e9; font-weight: 700; }
+.recent-filters button[aria-pressed="true"]::after { content: ""; position: absolute; width: 26px; left: calc(50% - 13px); height: 3px; bottom: 5px; border-radius: 3px; background: #318aff; }
+#recent-list { gap: 0; margin: 0; }
+.recent-row { display: grid; grid-template-columns: 23px minmax(0, 1fr) auto 40px; align-items: center; gap: 8px; padding: 8px 0; min-height: 74px; }
+.recent-direction { font: 700 23px/1 system-ui, sans-serif; color: #777; }
+.recent-peer { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; min-height: 52px; padding: 4px 0; background: transparent; border: 0; text-align: left; color: #e7e7e7; border-radius: 4px; }
+.recent-peer:hover:not(:disabled) { background: #171717; }
+.recent-peer strong { font-size: clamp(16px, 4.3vw, 21px); font-weight: 620; line-height: 1.2; overflow-wrap: anywhere; }
+.recent-peer small { color: #a5a5a5; font-size: 12px; font-weight: 460; line-height: 1.35; overflow-wrap: anywhere; }
+.recent-row[data-missed] :is(.recent-direction, .recent-peer strong) { color: #ff575e; }
+.recent-time { color: #a5a5a5; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.recent-info { display: grid; place-items: center; min-height: 34px; width: 34px; border-radius: 50%; padding: 0; border: 2px solid #aeaeae; color: #c9c9c9; background: transparent; font: 700 17px/1 system-ui, sans-serif; justify-self: end; }
+.recent-info:hover:not(:disabled) { background: #292929; }
+#recent-toggle { background: transparent; color: #7ab6ff; border-color: transparent; }
+#recent-status { padding: 12px 0; font-size: 14px; }
+#missed-call-notice button { background: #222; border-color: #444; font-size: 11px; min-height: 34px; }
+#recent-detail { width: min(420px, calc(100% - 32px)); background: #1b1b1b; color: #ededed; border: 1px solid #444; border-radius: 20px; padding: 24px; }
+#recent-detail::backdrop { background: #000b; }
+#recent-detail p { color: #bbb; line-height: 1.5; margin: 12px 0; overflow-wrap: anywhere; }
+#recent-detail .actions { justify-content: flex-end; }
+#dial-panel { border: 0; border-top: 1px solid #292929; border-radius: 0; background: #000; padding: 10px 0 14px; }
+#dial-panel .panel-heading { margin: 0; }
+#dialer { gap: 5px; }
+#dial-panel .dial-number { background: #080808; border: 0; border-radius: 8px; color: #eee; font: 500 clamp(24px, 6vw, 32px)/1.2 system-ui,sans-serif; min-height: 49px; letter-spacing: .04em; }
+#dial-panel .dial-number::placeholder { color: #aaa; font: 400 14px/1.3 system-ui,sans-serif; letter-spacing: 0; }
+#dial-panel .keys { gap: 3px 12px; padding: 0 3px; margin: 2px 0; }
+#dial-panel .keys button { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 0; min-height: clamp(51px, 8dvh, 70px); background: transparent; border: 0; border-radius: 40px; color: #e5e5e5; padding: 4px; }
+#dial-panel .keys button:hover:not(:disabled) { background: #242424; }
+#dial-panel .keys button span { font-size: clamp(30px, 7.2vw, 38px); line-height: 1; font-weight: 480; }
+#dial-panel .keys button small { color: #929292; font: 400 11px/1.3 system-ui,sans-serif; letter-spacing: .04em; }
+#dial-panel .dial-actions { display: grid; grid-template-columns: minmax(52px, .65fr) minmax(100px, 1.4fr) minmax(72px, .8fr); gap: 8px; margin: 8px auto 0; width: min(100%, 460px); }
+#dial-panel .dial-actions button { min-height: 47px; border-radius: 30px; font-size: 13px; }
+#dial-panel #clear { background: #1d1d1d; border-color: #303030; color: #ddd; }
+#dial-panel #check { display: flex; align-items: center; justify-content: center; gap: 7px; background: #17b858; border-color: #17b858; color: #fff; min-height: 53px; font-size: 17px; }
+#dial-panel #check:hover:not(:disabled) { background: #119c4b; }
+#dial-panel #check svg { fill: currentColor; width: 22px; height: 22px; }
+#dial-panel #translated-call { background: #202020; border-color: #383838; color: #8ebdff; }
+#dial-panel #translated-call:disabled { color: #a5a5a5; }
+#dial-panel .status { text-align: center; }
+body[data-signed-in] .tabs { border: 0; border-top: 1px solid #262626; background: #000; margin: 8px 0; border-radius: 0; padding: 4px 0; gap: 2px; }
+body[data-signed-in] .tabs button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; background: transparent; color: #929292; min-width: 0; font-size: 12px; font-weight: 500; padding: 5px 2px; position: relative; }
+body[data-signed-in] .tabs button[aria-pressed="true"] { color: #318aff; background: transparent; }
+body[data-signed-in] .tabs button:hover:not(:disabled) { background: #171717; }
+body[data-signed-in] .tabs [data-missed-count], body[data-signed-in] .tabs [data-message-count] { position: absolute; left: 55%; top: 0; }
+@media (min-width: 661px) {
+  body[data-signed-in] .shell { margin-top: 18px; }
+  .native-recents, #dial-panel, #recents-identity { width: min(640px, 100%); margin-inline: auto; }
+  .dial-pad-open #recent-list { max-height: 280px; overflow-y: auto; }
+}
+@media (max-width: 660px) {
+  body[data-signed-in] .topbar { min-height: 52px; flex-wrap: nowrap; padding-inline: 16px; }
+  body[data-signed-in] .topbar .brand { font-size: 18px; gap: 7px; }
+  body[data-signed-in] .topbar .brand-mark { width: 28px; height: 28px; }
+  body[data-signed-in] .topbar .brand small { font-size: 10px; }
+  body[data-signed-in] .topbar .preview { font-size: 8px; }
+  body[data-signed-in] .network { font-size: 11px; padding: 5px 7px; }
+  body[data-signed-in] .shell { width: calc(100% - 32px); margin: 8px auto 0; padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .recent-heading-row { padding-bottom: 14px; }
+  #dial-shortcut[aria-expanded="false"] { position: fixed; z-index: 5; right: 18px; bottom: calc(79px + env(safe-area-inset-bottom)); width: 56px; height: 56px; box-shadow: 0 4px 18px #0009; }
+  #recent-panel:not([hidden]) #recent-list { padding-bottom: 8px; }
+  #dashboard:not(.dial-pad-open) #recent-panel:not([hidden]) { padding-bottom: 42px; }
+  .dial-pad-open #recent-list { max-height: min(26dvh, 210px); overflow-y: auto; overscroll-behavior: contain; }
+  body[data-signed-in] .tabs { position: fixed; inset: auto 0 0; padding: 7px 8px max(7px, env(safe-area-inset-bottom)); margin: 0; box-shadow: none; z-index: 6; }
+  body[data-signed-in] .tabs svg { width: 23px; height: 23px; }
+}
+@media (max-width: 340px) {
+  .recent-row { grid-template-columns: 17px minmax(0, 1fr) auto 33px; gap: 5px; }
+  .recent-info { width: 30px; min-height: 30px; }
+  .recent-time { font-size: 11px; }
+  body[data-signed-in] .preview { display: none; }
+}

@@ -99,6 +99,7 @@ try {
   await guest.waitForFunction(value => document.getElementById('identity-pun').textContent === value, pun)
   await Promise.all(pages.map(page => page.locator('#enableAudio').click()))
   const dial = async () => {
+    if (!(await host.locator('#dial-panel').isVisible())) await host.locator('#dial-shortcut').click()
     await host.locator('#pun').fill(pun)
     await host.locator('#check').click()
   }
